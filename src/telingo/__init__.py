@@ -80,8 +80,8 @@ def imain(
 
     In each step, the program parts are grounded for the current horizon and
     the program is solved. Each part is given by a triple `(root, name, range)`
-    where root is either `"initial"` (time step 0), `"always"` (time steps
-    >= 0), or `"dynamic"` (time steps > 0) and range contains the offsets
+    where root is either `"initial"` (time step 0), `"always"` (all time
+    steps), or `"dynamic"` (time steps after 0) and range contains the offsets
     relative to the horizon at which the part has to be grounded. For example,
     a part with range `[0, 1]` and root `"always"` is grounded at the horizon
     and, if the horizon is greater than 0, at the horizon minus one.

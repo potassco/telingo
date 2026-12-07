@@ -9,8 +9,10 @@
   are no longer printed
 - bump the arity of `#defined` directives like for `#show` and `#project`
 - report an error for negative step counts in temporal formulas
-- switch to `pyproject.toml` based packaging
-- drop Ubuntu PPA packages
+- switch to `pyproject.toml` based packaging following the Potassco Python
+  project template (nox, ruff, ty, and pre-commit)
+- drop Ubuntu PPA and conda packages
+- add documentation built with zensical
 
 ## telingo-2.1.3
 

@@ -59,3 +59,18 @@ def test(session):
         session.run("pytest", "-v", *session.posargs)
     else:
         session.run("pytest", "--cov", "-v")
+
+
+@nox.session
+def doc(session):
+    """
+    Build the documentation.
+
+    Pass `serve` to serve the documentation locally instead.
+    """
+    if not session.virtualenv._reused:
+        session.install(".[doc]")
+    if session.posargs:
+        session.run("zensical", *session.posargs)
+    else:
+        session.run("zensical", "build", "--clean")
