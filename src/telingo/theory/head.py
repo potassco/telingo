@@ -1,17 +1,21 @@
 """
-This module exports functions to translate (ground) theory atoms occuring in
-rule heads to rules via clingo's backend.
+Translation of (ground) theory atoms in rule heads into rules.
 """
 
-import functools
 import itertools
-from collections import namedtuple
+from collections.abc import Sequence
+from dataclasses import dataclass
+from functools import reduce
+from typing import Final, TypeAlias, cast
 
-from clingo.base import TheoryTermType
-from clingo.symbol import Function, Number
+from clingo.base import TheoryAtom, TheoryTerm, TheoryTermType
+from clingo.core import Library
+from clingo.symbol import Function, Number, Symbol
 
 from . import body as bd
 from .formula import (
+    AddFormula,
+    Context,
     Formula,
     create_shift,
     create_symbol,
@@ -23,6 +27,7 @@ from .formula import (
 
 __all__ = [
     "HeadFormula",
+    "HeadNode",
     "TelAtom",
     "TelClause",
     "TelConstant",
@@ -34,379 +39,379 @@ __all__ = [
     "translate_formula",
 ]
 
+# {{{1 head formulas
 
-class TelTransformer:
+
+class _Node:
     """
-    Basic visitor to traverse and modify head formulas.
-
-    Subclasses add visit_TYPE methods where TYPE corresponds to the name of a
-    formula type. This function is called whenever a node of the respective
-    type is visited. Its return value will replace the node in the parent.
+    Base class of head formulas providing their string representation.
     """
 
-    def visit_children(self, x, *args, **kwargs):
+    def __str__(self) -> str:
         """
-        Visits and transforms the children of the given node.
+        Return the string representation of the formula.
         """
-        updated = []
-        for key in x.keys:
-            if key in x.child_keys:
-                updated.append(self.visit(getattr(x, key), *args, **kwargs))
-            else:
-                updated.append(getattr(x, key))
-        return x.__class__(*updated)
+        return formula_to_str(cast("HeadNode", self))
 
-    def visit(self, x, *args, **kwargs):
+    @property
+    def _rep(self) -> str:
         """
-        Visits the given node and returns its transformation.
+        The unique representation of the formula.
         """
-        if hasattr(x, "ast_type"):
-            attr = "visit_" + str(x.ast_type)
-            if hasattr(self, attr):
-                return getattr(self, attr)(x, *args, **kwargs)
-            return self.visit_children(x, *args, **kwargs)
-        if isinstance(x, list):
-            return [self.visit(y, *args, **kwargs) for y in x]
-        if x is None:
-            return x
-        raise TypeError("unexpected type")
-
-    def __call__(self, x, *args, **kwargs):
-        """
-        Alternative way to call visit.
-        """
-        return self.visit(x, *args, **kwargs)
+        return str(self)
 
 
-def new_tuple(name, fields, keys, tostring=None):
-    ret = namedtuple(name, fields)
-    ret.child_keys = keys
-    ret.ast_type = name
-    ret.keys = fields
-    if tostring is not None:
-        ret.__str__ = tostring
-    ret._rep = property(ret.__str__, doc="get string representation of tuple")
-    return ret
-
-
-class FormulaToStr(TelTransformer):
+@dataclass(frozen=True, eq=False)
+class TelAtom(_Node):
     """
-    Converts head formuals to string.
+    An atom with its classical sign.
     """
 
-    def visit_TelAtom(self, x):
-        args = "" if len(x.arguments) == 0 else "({})".format(",".join(map(str, x.arguments)))
-        sign = "" if x.positive else "-"
-        return f"{sign}{x.name}{args}"
-
-    def visit_TelNext(self, x):
-        op = ">:" if x.weak else ">"
-        return f"({x.lhs}{op}{self(x.rhs)})"
-
-    def visit_TelUntil(self, x):
-        op = ">?" if x.until else ">*"
-        lhs = "" if x.lhs is None else self(x.lhs)
-        return f"({lhs}{op}{self(x.rhs)})"
-
-    def visit_TelClause(self, x):
-        if len(x.elements) == 1:
-            return self(x.elements[0])
-        op = "&" if x.conjunctive else "|"
-        return f"({op.join(map(self, x.elements))})"
-
-    def visit_TelNegation(self, x):
-        return f"(~{self(x.rhs)})"
-
-    def visit_TelConstant(self, x):
-        return "&true" if x.value else "&false"
-
-    def visit_TelShift(self, x):
-        if x.lhs == 0:
-            return f"(~(~{x.rhs}))"
-        elif x.lhs < 0:
-            return f"(~(~({-x.lhs}<{x.rhs})))"
-        elif x.lhs > 0:
-            return f"(~(~({x.lhs}>{x.rhs})))"
+    positive: bool
+    name: str
+    arguments: Sequence[Symbol]
 
 
-def formula_to_str(x):
-    return FormulaToStr()(x)
-
-
-TelNext = new_tuple("TelNext", ["lhs", "rhs", "weak"], ["rhs"], formula_to_str)
-TelUntil = new_tuple("TelUntil", ["lhs", "rhs", "until"], ["lhs", "rhs"], formula_to_str)
-TelAtom = new_tuple("TelAtom", ["positive", "name", "arguments"], ["arguments"], formula_to_str)
-TelClause = new_tuple("TelClause", ["elements", "conjunctive"], ["elements"], formula_to_str)
-TelNegation = new_tuple("TelNegation", ["rhs"], ["rhs"], formula_to_str)
-TelConstant = new_tuple("TelConstant", ["value"], [], formula_to_str)
-TelShift = new_tuple("TelShift", ["lhs", "rhs"], [], formula_to_str)
-
-
-def create_atom(lib, rep, add_formula, positive):
+@dataclass(frozen=True, eq=False)
+class TelNext(_Node):
     """
-    Returns the atom corresponding the given theory term.
+    A formula referring to a next state.
+    """
 
-    Throws an error if rep it is not a valid atom.
+    lhs: int
+    rhs: "HeadNode"
+    weak: bool
 
-    Arguments:
-    rep         -- Theory term to translate.
-    add_formula -- Callback to add resulting formulas.
-    positive    -- Boolean indicating the classical sign.
+
+@dataclass(frozen=True, eq=False)
+class TelUntil(_Node):
+    """
+    An until or release formula.
+
+    If the left-hand side is missing, the formula is an eventually or always
+    formula.
+    """
+
+    lhs: "HeadNode | None"
+    rhs: "HeadNode"
+    until: bool
+
+
+@dataclass(frozen=True, eq=False)
+class TelClause(_Node):
+    """
+    A conjunction or disjunction of formulas.
+    """
+
+    elements: Sequence["HeadNode"]
+    conjunctive: bool
+
+
+@dataclass(frozen=True, eq=False)
+class TelNegation(_Node):
+    """
+    A (default) negated formula.
+    """
+
+    rhs: "HeadNode"
+
+
+@dataclass(frozen=True, eq=False)
+class TelConstant(_Node):
+    """
+    A Boolean constant.
+    """
+
+    value: bool
+
+
+@dataclass(frozen=True, eq=False)
+class TelShift(_Node):
+    """
+    A double negated formula shifted by the given number of steps.
+    """
+
+    lhs: int
+    rhs: "HeadNode"
+
+
+HeadNode: TypeAlias = TelAtom | TelNext | TelUntil | TelClause | TelNegation | TelConstant | TelShift
+"""A formula in a rule head."""
+
+
+def formula_to_str(x: HeadNode) -> str:
+    """
+    Convert the given head formula into a string.
+    """
+    match x:
+        case TelAtom(positive, name, arguments):
+            args = f"({','.join(map(str, arguments))})" if arguments else ""
+            return f"{'' if positive else '-'}{name}{args}"
+        case TelNext(lhs, rhs, weak):
+            return f"({lhs}{'>:' if weak else '>'}{rhs})"
+        case TelUntil(lhs, rhs, until):
+            return f"({'' if lhs is None else lhs}{'>?' if until else '>*'}{rhs})"
+        case TelClause([element], _):
+            return str(element)
+        case TelClause(elements, conjunctive):
+            return f"({('&' if conjunctive else '|').join(map(str, elements))})"
+        case TelNegation(rhs):
+            return f"(~{rhs})"
+        case TelConstant(value):
+            return "&true" if value else "&false"
+        case TelShift(lhs, rhs):
+            if lhs < 0:
+                return f"(~(~({-lhs}<{rhs})))"
+            if lhs > 0:
+                return f"(~(~({lhs}>{rhs})))"
+            return f"(~(~{rhs}))"
+
+
+# {{{1 theory terms to head formulas
+
+_operators: Final = g_binary_operators | g_unary_operators | g_tel_operators | g_arithmetic_operators
+
+
+def create_atom(lib: Library, rep: TheoryTerm, add_formula: AddFormula, positive: bool) -> HeadNode:
+    """
+    Convert the given theory term into an atom with the given sign.
+
+    Raises:
+        RuntimeError: If the theory term does not represent an atom.
     """
     if rep.type == TheoryTermType.Symbol:
         return add_formula(TelAtom(positive, rep.name, []))
-    elif rep.type == TheoryTermType.Function:
+    if rep.type == TheoryTermType.Function:
         if rep.name == "-" and len(rep.arguments) == 1:
             return create_atom(lib, rep.arguments[0], add_formula, not positive)
-        elif (
-            rep.name not in g_binary_operators
-            and rep.name not in g_unary_operators
-            and rep.name not in g_tel_operators
-            and rep.name not in g_arithmetic_operators
-        ):
+        if rep.name not in _operators:
             return add_formula(TelAtom(positive, rep.name, [create_symbol(lib, arg) for arg in rep.arguments]))
     raise RuntimeError(f"invalid atom: {rep}")
 
 
-def create_formula(lib, rep, add_formula):
+def _create_temporal(lib: Library, rep: TheoryTerm, add_formula: AddFormula) -> HeadNode:
     """
-    Returns the temporal formula corresponding the given theory term.
+    Convert a theory term whose name is a temporal operator into a formula.
+    """
+    args = rep.arguments
+    if rep.name in ("<", "<:", "<;", "<:;", "<*", "<?", "<<"):
+        raise RuntimeError(f"invalid temporal formula: {rep}")
+    rhs = create_formula(lib, args[-1], add_formula)
+    if rep.name in (">", ">:"):
+        n = 1 if len(args) == 1 else create_shift(args[0])
+        return rhs if n == 0 else add_formula(TelNext(n, rhs, rep.name == ">:"))
+    lhs = None if len(args) == 1 else create_formula(lib, args[0], add_formula)
+    match rep.name:
+        case ";>" | ";>:":
+            assert lhs is not None
+            return add_formula(TelClause([lhs, TelNext(1, rhs, rep.name == ";>:")], True))
+        case ">*" | ">?":
+            return add_formula(TelUntil(lhs, rhs, rep.name == ">?"))
+    assert rep.name == ">>"
+    final = add_formula(TelAtom(True, "__final", []))
+    rhs = add_formula(TelClause([add_formula(TelNegation(final)), rhs], False))
+    return add_formula(TelUntil(None, rhs, False))
 
-    Throws an error if rep it is not a valid formula.
 
-    Arguments:
-    rep         -- Theory term to translate.
-    add_formula -- Callback to add resulting formuals.
+def create_formula(lib: Library, rep: TheoryTerm, add_formula: AddFormula) -> HeadNode:
+    """
+    Convert the given theory term into a head formula.
+
+    Raises:
+        RuntimeError: If the theory term does not represent a head formula.
     """
     if rep.type == TheoryTermType.Symbol:
         return create_atom(lib, rep, add_formula, True)
-    elif rep.type == TheoryTermType.Function:
-        args = rep.arguments
-        if rep.name in g_binary_operators and len(args) == 2:
-            if rep.name in ("|", "&"):
-                lhs = create_formula(lib, args[0], add_formula)
-                rhs = create_formula(lib, args[1], add_formula)
-                return add_formula(TelClause([lhs, rhs], rep.name == "&"))
-            else:
-                raise RuntimeError(f"invalid temporal formula: {rep}")
-        elif rep.name in g_unary_operators and len(args) == 1:
-            arg = create_formula(lib, args[0], add_formula)
-            return add_formula(TelNegation(arg))
-        elif rep.name in g_tel_operators:
-            if rep.name in ("<", "<:", "<;", "<:;", "<*", "<?", "<<"):
-                raise RuntimeError(f"invalid temporal formula: {rep}")
-            rhs = create_formula(lib, args[-1], add_formula)
-            if rep.name == ">" or rep.name == ">:":
-                lhs = 1 if len(args) == 1 else create_shift(args[0])
-                return rhs if lhs == 0 else add_formula(TelNext(lhs, rhs, rep.name == ">:"))
-            lhs = None if len(args) == 1 else create_formula(lib, args[0], add_formula)
-            if rep.name in (";>", ";>:"):
-                return add_formula(TelClause([lhs, TelNext(1, rhs, rep.name == ";>:")], True))
-            elif rep.name in (">*", ">?"):
-                return add_formula(TelUntil(lhs, rhs, rep.name == ">?"))
-            else:
-                assert rep.name == ">>"
-                final = add_formula(TelAtom(True, "__final", []))
-                rhs = add_formula(TelClause([add_formula(TelNegation(final)), rhs], False))
-                return add_formula(TelUntil(None, rhs, False))
-        elif rep.name == "&":
-            arg = rep.arguments[0]
-            if arg.type == TheoryTermType.Symbol:
-                if arg.name == "initial" or arg.name == "final":
-                    name = f"__{arg.name}"
-                    return add_formula(TelNegation(TelNegation(TelAtom(True, name, []))))
-                elif arg.name == "true" or arg.name == "false":
-                    return add_formula(TelConstant(arg.name == "true"))
-                else:
-                    raise RuntimeError(f"unknown identifier: {rep}")
-            else:
-                raise RuntimeError(f"invalid temporal formula: {rep}")
-        else:
-            return create_atom(lib, rep, add_formula, True)
-    else:
+    if rep.type != TheoryTermType.Function:
         raise RuntimeError(f"invalid temporal formula: {rep}")
+    args = rep.arguments
+    if rep.name in g_binary_operators and len(args) == 2:
+        if rep.name not in ("|", "&"):
+            raise RuntimeError(f"invalid temporal formula: {rep}")
+        lhs = create_formula(lib, args[0], add_formula)
+        rhs = create_formula(lib, args[1], add_formula)
+        return add_formula(TelClause([lhs, rhs], rep.name == "&"))
+    if rep.name in g_unary_operators and len(args) == 1:
+        return add_formula(TelNegation(create_formula(lib, args[0], add_formula)))
+    if rep.name in g_tel_operators:
+        return _create_temporal(lib, rep, add_formula)
+    if rep.name == "&":
+        arg = args[0]
+        if arg.type != TheoryTermType.Symbol:
+            raise RuntimeError(f"invalid temporal formula: {rep}")
+        if arg.name in ("initial", "final"):
+            return add_formula(TelNegation(TelNegation(TelAtom(True, f"__{arg.name}", []))))
+        if arg.name in ("true", "false"):
+            return add_formula(TelConstant(arg.name == "true"))
+        raise RuntimeError(f"unknown identifier: {rep}")
+    return create_atom(lib, rep, add_formula, True)
 
 
-class ShiftFormula(TelTransformer):
+# {{{1 translation of head formulas
+
+ShiftedNode: TypeAlias = TelAtom | TelShift | TelClause
+"""A formula where everything not referring to the current step is shifted."""
+
+
+def shift_formula(x: HeadNode, shift: int) -> ShiftedNode:
     """
-    Shifts the given formula.
+    Shift the given formula by the given number of steps.
+
+    Subformulas not referring to the current step are double negated, which
+    allows for moving them into rule bodies.
     """
-
-    def __init__(self, shift):
-        self.__shift = shift
-
-    def visit_TelAtom(self, x):
-        return x if self.__shift == 0 else TelShift(-self.__shift, x)
-
-    def visit_TelNext(self, x):
-        if x.lhs <= self.__shift:
-            return shift_formula(x.rhs, self.__shift - x.lhs)
-        else:
-            return TelShift(0, TelNext(x.lhs - self.__shift, x.rhs, x.weak))
-
-    def visit_TelUntil(self, x):
-        inner = TelNext(1, x, not x.until)
-        if x.lhs is not None:
-            inner = TelClause([x.lhs, inner], x.until)
-        return shift_formula(TelClause([x.rhs, inner], not x.until), self.__shift)
-
-    def visit_TelClause(self, x):
-        return TelClause(self(x.elements), x.conjunctive)
-
-    def visit_TelNegation(self, x):
-        return TelShift(-self.__shift, x)
-
-    def visit_TelConstant(self, x):
-        return TelShift(-self.__shift, x)
+    match x:
+        case TelAtom():
+            return x if shift == 0 else TelShift(-shift, x)
+        case TelNext(lhs, rhs, weak):
+            if lhs <= shift:
+                return shift_formula(rhs, shift - lhs)
+            return TelShift(0, TelNext(lhs - shift, rhs, weak))
+        case TelUntil(lhs, rhs, until):
+            inner: HeadNode = TelNext(1, x, not until)
+            if lhs is not None:
+                inner = TelClause([lhs, inner], until)
+            return shift_formula(TelClause([rhs, inner], not until), shift)
+        case TelClause(elements, conjunctive):
+            return TelClause([shift_formula(element, shift) for element in elements], conjunctive)
+        case TelNegation() | TelConstant():
+            return TelShift(-shift, x)
+        case TelShift():
+            return x
 
 
-def shift_formula(x, shift):
-    return ShiftFormula(shift)(x)
-
-
-class UnfoldFormula(TelTransformer):
+def unfold_formula(x: ShiftedNode) -> list[list[TelAtom | TelShift]]:
     """
-    Unfolds the given formula into normal rules.
+    Unfold the given shifted formula into a conjunction of clauses.
     """
-
-    def visit_TelAtom(self, x):
-        return [[x]]
-
-    def visit_TelShift(self, x):
-        return [[x]]
-
-    def visit_TelClause(self, x):
-        elements = map(self, x.elements)
-        # NOTE: list is mapped over the elements to make sure that iterators are consumed only once
-        return map(
-            list,
-            itertools.chain(*elements)
-            if x.conjunctive
-            else itertools.starmap(itertools.chain, itertools.product(*elements)),
-        )
+    match x:
+        case TelAtom() | TelShift():
+            return [[x]]
+        case TelClause(elements, conjunctive):
+            parts = [unfold_formula(cast(ShiftedNode, element)) for element in elements]
+            if conjunctive:
+                return [clause for part in parts for clause in part]
+            return [list(itertools.chain.from_iterable(clauses)) for clauses in itertools.product(*parts)]
 
 
-def unfold_formula(x):
-    return UnfoldFormula()(x)
+def head_formula_to_body_formula(x: HeadNode, add_formula: AddFormula) -> bd.BodyFormula:
+    """
+    Convert the given head formula into a body formula.
+    """
+    match x:
+        case TelAtom(positive, name, arguments):
+            return add_formula(bd.Atom(name, arguments, positive))
+        case TelNext(lhs, rhs, weak):
+            return add_formula(bd.Next(head_formula_to_body_formula(rhs, add_formula), lhs, weak))
+        case TelUntil(lhs, rhs, until):
+            left = None if lhs is None else head_formula_to_body_formula(lhs, add_formula)
+            right = head_formula_to_body_formula(rhs, add_formula)
+            formula = add_formula(bd.TelFormulaN(">?" if until else ">*", left, right))
+            formula.set_future(add_formula(bd.Next(formula, 1, not until)))
+            return formula
+        case TelClause(elements, conjunctive):
+            op = "&" if conjunctive else "|"
+            formulas = [head_formula_to_body_formula(element, add_formula) for element in elements]
+            return reduce(lambda lhs, rhs: add_formula(bd.BooleanFormula(op, lhs, rhs)), formulas)
+        case TelNegation(rhs):
+            return add_formula(bd.Negation(head_formula_to_body_formula(rhs, add_formula)))
+        case TelConstant(value):
+            return add_formula(bd.BooleanConstant(value))
+        case TelShift():
+            raise TypeError("unexpected shifted formula")
 
 
-class HeadFormulaToBodyFormula(TelTransformer):
-    def __init__(self, add_formula):
-        self.__add_formula = add_formula
+def translate_clause(clause: Sequence[TelAtom | TelShift], ctx: Context, step: int, body_literal: int) -> None:
+    """
+    Add a rule for the given clause.
 
-    def visit_TelAtom(self, x):
-        return self.__add_formula(bd.Atom(x.name, x.arguments, x.positive))
-
-    def visit_TelNext(self, x):
-        return self.__add_formula(bd.Next(self(x.rhs), x.lhs, x.weak))
-
-    def visit_TelUntil(self, x):
-        formula = self.__add_formula(bd.TelFormulaN(">?", None if x.lhs is None else self(x.lhs), self(x.rhs)))
-        formula.set_future(self.__add_formula(bd.Next(formula, 1, False)))
-        return formula
-
-    def visit_TelClause(self, x):
-        op = "&" if x.conjunctive else "|"
-        elements = map(self, x.elements)
-        return functools.reduce(lambda l, r: bd.BooleanFormula(op, l, r), elements)
-
-    def visit_TelNegation(self, x):
-        return self.__add_formula(bd.Negation(self(x.rhs)))
-
-    def visit_TelConstant(self, x):
-        return self.__add_formula(bd.BooleanConstant(x.value))
-
-
-def head_formula_to_body_formula(x, add_formula):
-    return HeadFormulaToBodyFormula(add_formula)(x)
-
-
-class ClauseToRule(TelTransformer):
-    def __init__(self, head, body):
-        self.__head = head
-        self.__body = body
-
-    def visit_TelAtom(self, x, ctx, step):
-        sym = Function(ctx.lib, x.name, [*x.arguments, Number(ctx.lib, step)], x.positive)
-        atom = ctx.symbols.get(sym)
-        if atom is not None:
-            self.__head.append(atom.literal)
-
-    def visit_TelShift(self, x, ctx, step):
-        rhs = head_formula_to_body_formula(x.rhs, ctx.add_formula)
-        if x.lhs != 0:
-            stp = bd.Next if x.lhs > 0 else bd.Previous
-            rhs = ctx.add_formula(stp(rhs, abs(x.lhs), False))
-        frm = ctx.add_formula(bd.Negation(rhs))
-        self.__body.append(frm.translate(ctx, step))
-
-
-def translate_clause(clause, ctx, step, body_literal):
+    Atoms are added to the head of the rule and shifted formulas to its body.
+    """
     head = []
     body = [body_literal]
     for lit in clause:
-        ClauseToRule(head, body)(lit, ctx, step)
+        match lit:
+            case TelAtom(positive, name, arguments):
+                sym = Function(ctx.lib, name, [*arguments, Number(ctx.lib, step)], positive)
+                atom = ctx.symbols.get(sym)
+                if atom is not None:
+                    head.append(atom.literal)
+            case TelShift(lhs, rhs):
+                formula = head_formula_to_body_formula(rhs, ctx.add_formula)
+                if lhs != 0:
+                    shift = bd.Next if lhs > 0 else bd.Previous
+                    formula = ctx.add_formula(shift(formula, abs(lhs), False))
+                body.append(ctx.add_formula(bd.Negation(formula)).translate(ctx, step))
     ctx.backend.rule(head, body)
 
 
 class HeadFormula(Formula):
     """
-    Class for temporal and Boolean formulas in rule heads.
+    A temporal formula in a rule head.
     """
 
-    def __init__(self, timestep, formula, literal):
-        self.__formula = formula
-        self.__timestep = timestep
-        self.__literal = literal
+    def __init__(self, timestep: int, formula: HeadNode, literal: int) -> None:
+        """
+        Initialize the formula.
+
+        Args:
+            timestep: The step the formula refers to.
+            formula: The formula.
+            literal: The literal of the theory atom.
+        """
+        self._formula = formula
+        self._timestep = timestep
+        self._literal = literal
 
     @property
-    def _rep(self):
+    def _rep(self) -> tuple[str, int, str]:
         """
-        Return the unique string representaiton of the formula.
+        The unique representation of the formula.
         """
-        return ("head", self.__timestep, self.__formula._rep)
+        return ("head", self._timestep, self._formula._rep)
 
-    def translate(self, ctx, step):
+    def translate(self, ctx: Context, step: int) -> None:
         """
-        Translates a formula at a given step.
+        Translate the formula at the given step.
 
-        The formula is first shifted (everything not referring to the current
-        time step is double negated).  Then the formula can be converted to
-        normal rules. This brings it into clausal form, where every negated
-        occurrence of a formula is shifted into a rule body.
+        The formula is first shifted so that everything not referring to the
+        current step is double negated. Then the formula is unfolded into
+        clauses, which are added as rules. Negated subformulas are moved into
+        rule bodies.
 
-        Arguments:
-        ctx  -- Context object.
-        step -- Step at which to translate.
+        Possible future optimizations:
 
-        Possible Future Optimizations:
         - There can be no more derivations if all next operators have been
           unpacked and no inductive temporal operator has been unpacked.
         - Subformulas not referring to a positive atom can be preceded by
           double negation and do not have to be unpacked at all.
-        - To make the translations practical, formulas should be factored in a
-          way so that become more compact. The current proof-of-concept
-          translation does not pay much mind to this.
+        - To make the translation practical, formulas should be factored to
+          become more compact. The current proof-of-concept translation does
+          not pay much attention to this.
         """
-        shifted = shift_formula(self.__formula, step - self.__timestep)
-        undfolded = unfold_formula(shifted)
-
-        for clause in undfolded:
-            translate_clause(clause, ctx, step, self.__literal)
-
+        for clause in unfold_formula(shift_formula(self._formula, step - self._timestep)):
+            translate_clause(clause, ctx, step, self._literal)
         ctx.add_todo(self, step + 1)
 
-    def __str__(self):
-        return f"{self.__formula}@{self.__timestep}"
+    def __str__(self) -> str:
+        """
+        Return the string representation of the formula.
+        """
+        return f"{self._formula}@{self._timestep}"
 
-    def __repr__(self):
-        return f"HeadFormula({self.__timestep!r},{self.__formula!r})"
+    def __repr__(self) -> str:
+        """
+        Return a representation of the formula.
+        """
+        return f"HeadFormula({self._timestep!r},{self._formula!r})"
 
 
-def translate_formula(lib, atom, add_formula):
+def translate_formula(lib: Library, atom: TheoryAtom, add_formula: AddFormula) -> HeadFormula:
     """
-    - add the formula to the above variants
-    - print the variants
+    Convert the given head theory atom into a head formula.
+
+    Raises:
+        RuntimeError: If the theory atom does not represent a head formula.
     """
     clause = []
     for x in atom.elements:

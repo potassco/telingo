@@ -1,13 +1,19 @@
 """
-This module exports functions to translate (ground) theory atoms occuring in
-rule bodies to rules via clingo's backend.
+Translation of (ground) theory atoms in rule bodies into rules.
 """
 
-from clingo.backend import ExternalType
-from clingo.base import TheoryTermType
-from clingo.symbol import Function, Number
+from collections.abc import Sequence
+from dataclasses import dataclass, field
+from typing import ClassVar
+
+from clingo.backend import Backend, ExternalType
+from clingo.base import TheoryElement, TheoryTerm, TheoryTermType
+from clingo.core import Library
+from clingo.symbol import Function, Number, Symbol
 
 from .formula import (
+    AddFormula,
+    Context,
     Formula,
     create_shift,
     create_symbol,
@@ -15,13 +21,12 @@ from .formula import (
     g_binary_operators,
     g_del_operators,
     g_path_binary_operators,
-    g_path_unary_operators,
     g_tel_operators,
     g_unary_operators,
     make_disjunction,
     make_equal,
 )
-from .path import CheckPath, ChoicePath, KleeneStarPath, SequencePath, SkipPath
+from .path import CheckPath, ChoicePath, KleeneStarPath, Path, SequencePath, SkipPath
 
 __all__ = [
     "Atom",
@@ -48,44 +53,37 @@ __all__ = [
     "translate_elements",
 ]
 
-# Base for Body Formulas {{{1
+# {{{1 base class for body formulas
 
 
+@dataclass
 class StepData:
     """
-    Stores step specific inforation of theory atoms, like the set of literals
-    it is eqivalent to or whether it's translation is already complete.
+    Step specific information of a formula.
 
-    Members:
-    literal  -- The literal representing the theory atom.
-    literals -- All literals equivalent to the theory atom.
-    todo     -- Literals that have not yet been made equivalent to the
-                representative literal.
-    done     -- Whether translation of the theory atom is done.
+    Attributes:
+        literal: The literal representing the formula.
+        literals: All literals equivalent to the formula.
+        todo: Literals that have not yet been made equivalent to the
+            representative literal.
+        done: Whether the translation of the formula is complete.
     """
 
-    def __init__(self):
-        """
-        Initialize the step information.
-        """
-        self.literal = None
-        self.literals = set()
-        self.todo = []
-        self.done = True
+    literal: int | None = None
+    literals: set[int] = field(default_factory=set)
+    todo: list[int] = field(default_factory=list)
+    done: bool = True
 
-    def add_literal(self, backend):
+    def add_literal(self, backend: Backend) -> int:
         """
-        Set the representative of the literal.
+        Set the representative literal.
 
-        Must only be called once. If there are already equivalent literals one
-        of them is chosen as a representative.  Otherwise, a literal and a
-        choice rule is added.
-
-        Arguments:
-        backend -- Backend to add the choice rule and literal to.
+        Must only be called once. If there are already equivalent literals, one
+        of them is chosen as the representative. Otherwise, a fresh literal is
+        added via a choice rule.
         """
         assert self.literal is None
-        if len(self.literals) > 0:
+        if self.literals:
             self.literal = min(self.literals)
             self.literals.remove(self.literal)
         else:
@@ -97,438 +95,299 @@ class StepData:
 class BodyFormula(Formula):
     """
     Base class of all temporal and Boolean formulas occurring in rule bodies.
-
-    Members:
-    __rep  -- unique string representation of the formula
-    __data -- map from time points to StepData objects
     """
 
-    def __init__(self, rep):
+    def __init__(self, rep: str) -> None:
         """
-        Initializes a formula with the given string representation.
+        Initialize the formula with the given unique representation.
         """
-        self.__rep = rep
-        self.__data = {}
+        self._key = rep
+        self._data: dict[int, StepData] = {}
 
     @property
-    def _rep(self):
+    def _rep(self) -> str:
         """
-        Return the unique string representaiton of the formula.
+        The unique representation of the formula.
         """
-        return self.__rep
+        return self._key
 
-    def translate(self, ctx, step):
+    def translate(self, ctx: Context, step: int) -> int:
         """
-        Translates a formula at a given step.
+        Translate the formula at the given step.
 
-        Adds a new StepData object to the __data map (if it does not exist
-        yet). Calls do_translate, which has to be implemented by base classes.
-        And makes sure that the theory atom has a representative literal and
-        all literals associated with the theory atom are made equivalent by
-        rules.
+        Calls `do_translate`, which has to be implemented by subclasses, and
+        makes sure that all literals associated with the formula at the given
+        step are made equivalent to the representative literal.
 
-        Arguments:
-        ctx  -- Context object.
-        step -- Step at which to translate.
+        Returns:
+            The representative literal.
         """
-        data = self.__data.setdefault(step, StepData())
+        data = self._data.setdefault(step, StepData())
         self.do_translate(ctx, step, data)
-        if len(data.todo) > 0:
-            for atom in data.todo:
-                make_equal(ctx.backend, atom, data.literal)
-            del data.todo[:]
+        assert data.literal is not None
+        for atom in data.todo:
+            make_equal(ctx.backend, atom, data.literal)
+        data.todo.clear()
         return data.literal
 
-    def do_translate(self, ctx, step, data):
+    def do_translate(self, ctx: Context, step: int, data: StepData) -> None:
         """
         Translate the formula at the given step storing the result in data.
         """
         raise NotImplementedError
 
-    def add_atom(self, atom, step):
+    def add_atom(self, atom: int, step: int) -> None:
         """
-        Adds the given atom to the equivalent literals of the theory atom at
-        the given step.
-
-        Arguments:
-        atom -- ASP atom to add to the theory atom.
-        step -- Step at which to add.
+        Make the given literal equivalent to the formula at the given step.
         """
-        data = self.__data.setdefault(step, StepData())
+        data = self._data.setdefault(step, StepData())
         if atom not in data.literals:
             data.literals.add(atom)
             data.todo.append(atom)
 
 
-# Boolean Formulas {{{1
+# {{{1 Boolean formulas
 
 
 class Atom(BodyFormula):
     """
     An atomic formula.
-
-    Members:
-    __name      -- Predicate name.
-    __arguments -- Arguments of the atom (list of symbols).
-    __positive  -- Classical negation sign.
     """
 
-    def __init__(self, name, arguments=(), positive=True):
+    def __init__(self, name: str, arguments: Sequence[Symbol] = (), positive: bool = True) -> None:
         """
-        Initializes the atom.
-
-        Arguments:
-        name      -- Name of the atom.
-        arguments -- Arguments of the atom.
-        positive  -- Classical negation sign.
+        Initialize the atom with its name, arguments, and classical sign.
         """
-        rep = "({}{}({}))".format("" if positive else "-", name, ",".join([str(a) for a in arguments]))
+        sign = "" if positive else "-"
+        rep = f"({sign}{name}({','.join(str(a) for a in arguments)}))"
         if name.startswith("'"):
             raise RuntimeError(f"temporal formulas use < instead of leading primes: {rep}")
         if name.endswith("'"):
             raise RuntimeError(f"temporal formulas use > instead of trailing primes: {rep}")
-        BodyFormula.__init__(self, rep)
-        self.__name = name
-        self.__arguments = arguments
-        self.__positive = positive
+        super().__init__(rep)
+        self._name = name
+        self._arguments = arguments
+        self._positive = positive
 
-    def do_translate(self, ctx, step, data):
+    def do_translate(self, ctx: Context, step: int, data: StepData) -> None:
         """
-        Translates an atom.
+        Look up the atom at the given step in the symbolic atoms.
 
-        Requires that the step is within the horizon.
-
-        This means looking the atom up in the symbolic atoms for the given step
-        and setting the literal associated with the step accordingly. If the
-        atom does not exist, it is set to false.
-
-        Arguments:
-        ctx  -- Context object.
-        step -- Step at which to translate.
-        data -- Step data associated with the step.
+        If the atom does not exist, it is false.
         """
         if data.literal is None:
             assert step in range(ctx.horizon + 1)
-            sym = Function(ctx.lib, self.__name, [*self.__arguments, Number(ctx.lib, step)], self.__positive)
+            sym = Function(ctx.lib, self._name, [*self._arguments, Number(ctx.lib, step)], self._positive)
             sym_atom = ctx.symbols.get(sym)
             data.literal = sym_atom.literal if sym_atom is not None else ctx.false_literal
 
 
 class NumericLiteral(BodyFormula):
     """
-    An formula over a numeric literal.
-
-    Members:
-    __literal -- The numeric literal.
+    A formula given by a program literal.
     """
 
-    def __init__(self, literal):
+    def __init__(self, literal: int) -> None:
         """
-        Initializes the literal.
-
-        Arguments:
-        literal -- The numeric literal.
+        Initialize the formula with the given program literal.
         """
-        BodyFormula.__init__(self, literal)
-        self.__literal = literal
+        super().__init__(f"(#{literal})")
+        self._literal = literal
 
-    def do_translate(self, ctx, step, data):
+    def do_translate(self, ctx: Context, step: int, data: StepData) -> None:
         """
-        Translates the literal.
-
-        Works the same as Atom.do_translate except that we already have a
-        literal.
-
-        Arguments:
-        ctx  -- Context object.
-        step -- Step at which to translate.
-        data -- Step data associated with the step.
+        Use the program literal.
         """
         if data.literal is None:
             assert step in range(ctx.horizon + 1)
-            data.literal = self.__literal
+            data.literal = self._literal
 
 
 class BooleanConstant(BodyFormula):
     """
-    Formula capturing a Boolean constant.
-
-    Members:
-    __value -- Truth value of the formula.
+    A Boolean constant.
     """
 
-    def __init__(self, value):
+    def __init__(self, value: bool) -> None:
         """
-        Initializes the formula with the given value.
-
-        Members:
-        __value -- Boolean value of the formula.
+        Initialize the formula with the given truth value.
         """
-        BodyFormula.__init__(self, "(&true)" if value else "(&false)")
-        self.__value = value
+        super().__init__("(&true)" if value else "(&false)")
+        self._value = value
 
-    def do_translate(self, ctx, step, data):
+    def do_translate(self, ctx: Context, step: int, data: StepData) -> None:
         """
-        Translates the formula.
-
-        Requires that the step is within the horizon.
-
-        Sets the literal of the data object to a true or false literal
-        depending on the value of the formula.
-
-        Arguments:
-        ctx  -- Context object.
-        step -- Step at which to translate.
-        data -- Step data associated with the step.
+        Use a true or false literal depending on the value.
         """
         if data.literal is None:
             assert step in range(ctx.horizon + 1)
-            data.literal = -ctx.false_literal if self.__value else ctx.false_literal
+            data.literal = -ctx.false_literal if self._value else ctx.false_literal
 
 
 class Negation(BodyFormula):
     """
-    Formula capturing (default) negation.
-
-    Members:
-    __arg -- Formula to negate.
+    A (default) negated formula.
     """
 
-    def __init__(self, arg):
+    def __init__(self, arg: BodyFormula) -> None:
         """
-        Initializes the formula with the formula to negate.
+        Initialize the formula with the formula to negate.
         """
-        BodyFormula.__init__(self, f"(~{arg._rep})")
-        self.__arg = arg
+        super().__init__(f"(~{arg._rep})")
+        self._arg = arg
 
-    def do_translate(self, ctx, step, data):
+    def do_translate(self, ctx: Context, step: int, data: StepData) -> None:
         """
-        Translates the formula.
-
-        Requires that the step is within the horizon.
-
-        Sets the literal to the negated literal of the subformula.
-
-        Arguments:
-        ctx  -- Context object.
-        step -- Step at which to translate.
-        data -- Step data associated with the step.
+        Use the negated literal of the argument.
         """
         if data.literal is None:
             assert step in range(ctx.horizon + 1)
-            data.literal = -self.__arg.translate(ctx, step)
+            data.literal = -self._arg.translate(ctx, step)
 
 
 class BooleanFormula(BodyFormula):
     """
-    Formula capturing binary Boolean formulas.
-
-    Members:
-    __operator -- The Boolean connective.
-    __lhs      -- The formula on the left-hand-side.
-    __rhs      -- The formula on the left-hand-side.
+    A binary Boolean formula.
     """
 
-    def __init__(self, operator, lhs, rhs):
+    def __init__(self, operator: str, lhs: BodyFormula, rhs: BodyFormula) -> None:
         """
-        Initializes the formula.
-
-        Arguments:
-        operator -- Id of the connective.
-        lhs      -- Formula on the left-hand-side.
-        rhs      -- Formula on the right-hand-side.
+        Initialize the formula with its connective and arguments.
         """
-        rep = f"({lhs._rep}{operator}{rhs._rep})"
-        BodyFormula.__init__(self, rep)
-        self.__operator = operator
-        self.__lhs = lhs
-        self.__rhs = rhs
+        super().__init__(f"({lhs._rep}{operator}{rhs._rep})")
+        self._operator = operator
+        self._lhs = lhs
+        self._rhs = rhs
 
-    def do_translate(self, ctx, step, data):
+    def do_translate(self, ctx: Context, step: int, data: StepData) -> None:
         """
-        Translates the formula.
-
-        Requires that the step is within the horizon.
-
-        Sets a literal for the formula at the given step and adds clauses based
-        on the type of the connective. Clauses are emulated with choices and
-        integrity constraints.
-
-        Arguments:
-        ctx  -- Context object.
-        step -- Step at which to translate.
-        data -- Step data associated with the step.
+        Add a literal for the formula with clauses depending on the connective.
         """
         if data.literal is None:
             assert step in range(ctx.horizon + 1)
-            lhs = self.__lhs.translate(ctx, step)
-            rhs = self.__rhs.translate(ctx, step)
+            lhs = self._lhs.translate(ctx, step)
+            rhs = self._rhs.translate(ctx, step)
             lit = data.add_literal(ctx.backend)
-            if self.__operator != "<>":
-                if self.__operator == "&":
-                    lit, lhs, rhs = -lit, -lhs, -rhs
-                elif self.__operator == "<-":
-                    rhs = -rhs
-                elif self.__operator == "->":
-                    lhs = -lhs
-                make_disjunction(ctx.backend, lit, lhs, rhs)
-            elif self.__operator == "<>":
-                ctx.backend.rule([], [-lit, rhs, lhs])
-                ctx.backend.rule([], [-lit, -rhs, -lhs])
-                ctx.backend.rule([], [lit, rhs, -lhs])
-                ctx.backend.rule([], [lit, -rhs, lhs])
+            match self._operator:
+                case "<>":
+                    ctx.backend.rule([], [-lit, rhs, lhs])
+                    ctx.backend.rule([], [-lit, -rhs, -lhs])
+                    ctx.backend.rule([], [lit, rhs, -lhs])
+                    ctx.backend.rule([], [lit, -rhs, lhs])
+                case "&":
+                    make_disjunction(ctx.backend, -lit, -lhs, -rhs)
+                case "<-":
+                    make_disjunction(ctx.backend, lit, lhs, -rhs)
+                case "->":
+                    make_disjunction(ctx.backend, lit, -lhs, rhs)
+                case _:
+                    make_disjunction(ctx.backend, lit, lhs, rhs)
 
 
-# Temporal Formulas {{{1
+# {{{1 temporal formulas
 
 
 class Previous(BodyFormula):
     """
-    Captures a formula referring to the previous state.
-
-    Members:
-    __arg  -- The argument of the previous operator.
-    __weak -- Whether this is a weak previous operator.
-    __n    -- How many steps to look back.
+    A formula referring to a previous state.
     """
 
-    def __init__(self, arg, n, weak):
+    def __init__(self, arg: BodyFormula, n: int, weak: bool) -> None:
         """
-        Initializes the formula.
+        Initialize the formula.
 
-        Arguments:
-        arg  -- The argument of the previous operator.
-        weak -- Whether this is a weak previous operator.
-        n    -- How many steps to look back.
+        Args:
+            arg: The argument of the operator.
+            n: The number of steps to look back.
+            weak: Whether the operator is weak.
         """
         assert n > 0
-        BodyFormula.__init__(self, "({}{}{})".format(n, "<:" if weak else "<", arg._rep))
-        self.__arg = arg
-        self.__weak = weak
-        self.__n = n
+        super().__init__(f"({n}{'<:' if weak else '<'}{arg._rep})")
+        self._arg = arg
+        self._weak = weak
+        self._n = n
 
-    def do_translate(self, ctx, step, data):
+    def do_translate(self, ctx: Context, step: int, data: StepData) -> None:
         """
-        Translates an atom.
+        Use the literal of the argument at the previous step.
 
-        Requires that the step is within the horizon.
-
-        Translates the argument with respect to the previous step and sets the
-        literal of the formula to the literal obtained thus. If the current
-        step refers to the initial state, the literal is either set to the
-        true or false literal depending on whether this is a weak previous
-        operator or not.
-
-        Arguments:
-        ctx  -- Context object.
-        step -- Step at which to translate.
-        data -- Step data associated with the step.
+        Before the initial state, the formula is true if the operator is weak
+        and false otherwise.
         """
         if data.literal is None:
             assert step in range(ctx.horizon + 1)
-            if step >= self.__n:
-                data.literal = self.__arg.translate(ctx, step - self.__n)
+            if step >= self._n:
+                data.literal = self._arg.translate(ctx, step - self._n)
             else:
-                data.literal = ctx.false_literal
-                if self.__weak and step < self.__n:
-                    data.literal = -data.literal
+                data.literal = -ctx.false_literal if self._weak else ctx.false_literal
 
 
 class Initially(BodyFormula):
     """
-    Captures a formula referring to the initial situation.
-
-    Members:
-    __arg  -- The argument of the previous operator.
+    A formula referring to the initial state.
     """
 
-    def __init__(self, arg):
+    def __init__(self, arg: BodyFormula) -> None:
         """
-        Initializes the formula.
-
-        Arguments:
-        arg  -- The argument of the initial operator.
+        Initialize the formula with its argument.
         """
-        BodyFormula.__init__(self, f"(<<{arg._rep})")
-        self.__arg = arg
+        super().__init__(f"(<<{arg._rep})")
+        self._arg = arg
 
-    def do_translate(self, ctx, step, data):
+    def do_translate(self, ctx: Context, step: int, data: StepData) -> None:  # noqa: ARG002
         """
-        Translates an atom.
-
-        Requires that the step is within the horizon.
-
-        Translates the argument with respect to the initial state and sets the
-        literal accordingly.
-
-        Arguments:
-        ctx  -- Context object.
-        step -- Step at which to translate.
-        data -- Step data associated with the step.
+        Use the literal of the argument at the initial state.
         """
         if data.literal is None:
-            data.literal = self.__arg.translate(ctx, 0)
+            data.literal = self._arg.translate(ctx, 0)
 
 
 class Next(BodyFormula):
     """
-    Captures a formula referring to the next state.
-
-    Members:
-    __arg  -- The argument of the next operator.
-    __weak -- Whether this is a weak next operator.
-    __n    -- How many steps to look ahead.
+    A formula referring to a next state.
     """
 
-    def __init__(self, arg, n, weak):
+    def __init__(self, arg: BodyFormula, n: int, weak: bool) -> None:
         """
-        Initializes the formula.
+        Initialize the formula.
 
-        Arguments:
-        arg  -- The argument of the next operator.
-        weak -- Whether this is a weak next operator.
-        n    -- How many steps to look ahead.
+        Args:
+            arg: The argument of the operator.
+            n: The number of steps to look ahead.
+            weak: Whether the operator is weak.
         """
-        BodyFormula.__init__(self, "({}{}{})".format(n, ">:" if weak else ">", arg._rep))
         assert n > 0
-        self.__arg = arg
-        self.__weak = weak
-        self.__n = n
+        super().__init__(f"({n}{'>:' if weak else '>'}{arg._rep})")
+        self._arg = arg
+        self._weak = weak
+        self._n = n
 
-    def do_translate(self, ctx, step, data):
+    def do_translate(self, ctx: Context, step: int, data: StepData) -> None:
         """
-        Translates an atom.
+        Use the literal of the argument at the next step.
 
-        Requires that the step is within the horizon.
-
-        Translates the argument with respect to the next step and sets the
-        literal of the formula to the literal obtained thus. If the current
-        step refers to the final state, a false external literal is created and
-        the translation deferred until the next step.
+        If the next step is beyond the horizon, an external literal is created,
+        which is true if the operator is weak and false otherwise, and the
+        translation is deferred until the horizon is large enough.
 
         Note that the correctness of this translation requires that next
         operators are not used in rule heads, which is forbidden by the theory
         definition.
-
-        Arguments:
-        ctx  -- Context object.
-        step -- Step at which to translate.
-        data -- Step data associated with the step.
         """
         if data.literal is None:
             assert step in range(ctx.horizon + 1)
-            if step + self.__n <= ctx.horizon:
-                data.literal = self.__arg.translate(ctx, step + self.__n)
+            if step + self._n <= ctx.horizon:
+                data.literal = self._arg.translate(ctx, step + self._n)
                 data.done = True
             else:
                 data.literal = ctx.backend.atom()
-                ctx.backend.external(data.literal, ExternalType.True_ if self.__weak else ExternalType.False_)
+                ctx.backend.external(data.literal, ExternalType.True_ if self._weak else ExternalType.False_)
                 ctx.add_todo(self, step)
                 data.done = False
         elif not data.done:
             assert step in range(ctx.horizon + 1)
-            if step + self.__n <= ctx.horizon:
-                arg = self.__arg.translate(ctx, step + self.__n)
+            if step + self._n <= ctx.horizon:
+                arg = self._arg.translate(ctx, step + self._n)
                 make_equal(ctx.backend, data.literal, arg)
                 ctx.backend.external(data.literal, ExternalType.Free)
                 data.done = True
@@ -538,56 +397,33 @@ class Next(BodyFormula):
 
 class TelFormula(BodyFormula):
     """
-    Captures a since, trigger, release, or until formula.
+    A since, trigger, release, or until formula.
 
-    This is an abstract class providing the basic translation for formulas
-    referring to both the future and past.  Due to technical differences, the
-    future and past versions are implemented in specialised classes.
-
-    The left-hand-side of the operator can be None in which case either an
-    eventually or an always operator is represented.
-
-    Members:
-    _op  -- The id of the operator.
-    _lhs -- The left-hand-side of the temporal operator.
-    _rhs -- The right-hand-side of the temporal operator.
+    The future and past versions are implemented in subclasses. If the
+    left-hand side is missing, the formula is an eventually or always formula.
     """
 
-    def __init__(self, rep, op, lhs, rhs):
+    def __init__(self, op: str, lhs: BodyFormula | None, rhs: BodyFormula) -> None:
         """
-        Initializes the formula.
-
-        Arguments:
-        rep -- Stringu representation of the formula.
-        arg -- The id of the operator.
-        lhs -- The left-hand-side of the operator.
-        rhs -- The right-hand-side of the operator.
+        Initialize the formula with its operator and arguments.
         """
-        BodyFormula.__init__(self, rep)
+        super().__init__(f"({'' if lhs is None else lhs._rep}{op}{rhs._rep})")
         self._op = op
         self._lhs = lhs
         self._rhs = rhs
 
-    def _translate(self, ctx, step, data, pre):
+    def _translate(self, ctx: Context, step: int, data: StepData, pre: int) -> None:
         """
-        Performs the translation of the temporal operator common to both future
-        and past formulas.
+        Add the clauses of the inductive translation.
 
-        The translation works inductively. The literal pre is the literal
-        obtained from the inductive step. Since since and trigger are dual, the
-        same clauses are added but with the literals inverted in the trigger
-        case.
-
-        Arguments:
-        ctx  -- Context object.
-        step -- Step at which to translate.
-        data -- Step data associated with the step.
-        pre  -- The literal obtained from the inductive step.
+        The literal pre is the literal obtained from the inductive step. Since
+        the operators come in dual pairs, the same clauses are added for both
+        with the literals inverted in the trigger and release case.
         """
         lhs = None if self._lhs is None else self._lhs.translate(ctx, step)
         rhs = self._rhs.translate(ctx, step)
         lit = data.add_literal(ctx.backend)
-        if self._op == "<*" or self._op == ">*":
+        if self._op in ("<*", ">*"):
             lit, rhs, pre = -lit, -rhs, -pre
             if lhs is not None:
                 lhs = -lhs
@@ -602,36 +438,12 @@ class TelFormula(BodyFormula):
 
 class TelFormulaP(TelFormula):
     """
-    Captures a since or trigger formulas.
-
-    The left-hand-side of the operator can be None in which case either an
-    eventually or an always operator is represented.
+    A since or trigger formula.
     """
 
-    def __init__(self, op, lhs, rhs):
+    def do_translate(self, ctx: Context, step: int, data: StepData) -> None:
         """
-        Initializes the formula.
-
-        Arguments:
-        arg -- The id of the operator.
-        lhs -- The left-hand-side of the operator.
-        rhs -- The right-hand-side of the operator.
-        """
-        rep = "({}{}{})".format("" if lhs is None else lhs._rep, op, rhs._rep)
-        TelFormula.__init__(self, rep, op, lhs, rhs)
-
-    def do_translate(self, ctx, step, data):
-        """
-        Translates the formula.
-
-        Requires that the step is within the horizon.
-
-        The formula is translated inductively using TelFormula._translate.
-
-        Arguments:
-        ctx  -- Context object.
-        step -- Step at which to translate.
-        data -- Step data associated with the step.
+        Translate the formula inductively over the previous steps.
         """
         if data.literal is None:
             assert step in range(ctx.horizon + 1)
@@ -644,356 +456,289 @@ class TelFormulaP(TelFormula):
 
 class TelFormulaN(TelFormula):
     """
-    Captures a release or until formulas.
-
-    The left-hand-side of the operator can be None in which case either an
-    eventually or an always operator is represented.
-
-    Members:
-    __future -- Next formula referring to the future to ease the translation.
+    A release or until formula.
     """
 
-    def __init__(self, op, lhs, rhs):
+    def __init__(self, op: str, lhs: BodyFormula | None, rhs: BodyFormula) -> None:
         """
-        Initializes the formula.
-
-        Arguments:
-        arg -- The id of the operator.
-        lhs -- The left-hand-side of the operator.
-        rhs -- The right-hand-side of the operator.
+        Initialize the formula with its operator and arguments.
         """
-        rep = "({}{}{})".format("" if lhs is None else lhs._rep, op, rhs._rep)
-        TelFormula.__init__(self, rep, op, lhs, rhs)
-        self.__future = None
+        super().__init__(op, lhs, rhs)
+        self._future: BodyFormula | None = None
 
-    def set_future(self, future):
+    def set_future(self, future: BodyFormula) -> None:
         """
-        Set the future formula for the inductive translation.
-
-        This is something like (> self).
-
-        Arguments:
-        future -- the formula
+        Set the formula referring to this formula in the next step.
         """
-        self.__future = future
+        self._future = future
 
-    def do_translate(self, ctx, step, data):
+    def do_translate(self, ctx: Context, step: int, data: StepData) -> None:
         """
-        Translates the formula.
-
-        Requires that the step is within the horizon.
-
-        The formula is translated inductively using TelFormula._translate.
-
-        Arguments:
-        ctx  -- Context object.
-        step -- Step at which to translate.
-        data -- Step data associated with the step.
+        Translate the formula inductively over the next steps.
         """
         if data.literal is None:
             assert step in range(ctx.horizon + 1)
-            assert self.__future is not None
-            fut = self.__future.translate(ctx, step)
+            assert self._future is not None
+            fut = self._future.translate(ctx, step)
             self._translate(ctx, step, data, fut)
 
 
-# Dynamic Formulas {{{1
+# {{{1 dynamic formulas
 
 
 class DelFormula(BodyFormula):
     """
-    Captures a diamond or box formula.
+    A diamond or box formula.
 
-    Members:
-    _op   -- The id of the operator.
-    _path -- The left-hand-side of the temporal operator.
-    _rhs  -- The right-hand-side of the temporal operator.
+    Subclasses provide the connectives distinguishing the two.
     """
 
-    def __init__(self, rep, op, path, rhs):
-        """
-        Initializes the formula.
+    _brackets: ClassVar[tuple[str, str]]
+    _choice: ClassVar[str]
+    _check: ClassVar[str]
+    _weak: ClassVar[bool]
 
-        Arguments:
-        rep -- String representation of the formula.
-        op -- The id of the operator.
-        lhs -- The left-hand-side of the operator.
-        rhs -- The right-hand-side of the operator.
+    def __init__(self, path: Path, rhs: BodyFormula) -> None:
         """
-        self._op = op
+        Initialize the formula with its path and argument.
+        """
+        left, right = self._brackets
+        super().__init__(f"({left}{path._rep}{right}{rhs._rep})")
         self._path = path
         self._rhs = rhs
-        BodyFormula.__init__(self, rep)
+
+    def do_translate(self, ctx: Context, step: int, data: StepData) -> None:
+        """
+        Use the literal of the formula unfolding the outermost path operator.
+        """
+        if data.literal is None:
+            data.add_literal(ctx.backend)
+            self.add_atom(self._unfold(ctx).translate(ctx, step), step)
+
+    def _unfold(self, ctx: Context) -> BodyFormula:
+        """
+        Return an equivalent formula unfolding the outermost path operator.
+        """
+        add, make, rhs = ctx.add_formula, type(self), self._rhs
+        match self._path:
+            case ChoicePath(path_lhs, path_rhs):
+                lhs = add(make(path_lhs, rhs))
+                return add(BooleanFormula(self._choice, add(make(path_rhs, rhs)), lhs))
+            case SequencePath(path_lhs, path_rhs):
+                return add(make(path_lhs, add(make(path_rhs, rhs))))
+            case CheckPath(arg):
+                return add(BooleanFormula(self._check, arg, rhs))
+            case KleeneStarPath(arg):
+                final = add(Negation(add(Next(add(BooleanConstant(True)), 1, False))))
+                base = add(BooleanFormula("->", final, rhs))
+                induct = add(BooleanFormula(self._choice, rhs, add(make(arg, self))))
+                return add(BooleanFormula("&", base, induct))
+            case SkipPath():
+                return add(Next(rhs, 1, self._weak))
 
 
 class DiamondFormula(DelFormula):
-    def __init__(self, path, rhs):
-        rep = "({}{}{}{})".format("<", path._rep, ">", rhs._rep)
-        DelFormula.__init__(self, rep, "<>", path, rhs)
+    """
+    A formula holding if its argument holds after some run of its path.
+    """
 
-    def do_translate(self, ctx, step, data):
-        if data.literal is None:
-            attr = "translate_" + self._path.__class__.__name__
-            data.add_literal(ctx.backend)
-            getattr(self, attr)(ctx, step, data)
-
-    def translate_ChoicePath(self, ctx, step, data):
-        lhs = ctx.add_formula(DiamondFormula(self._path._lhs, self._rhs))
-        rhs = ctx.add_formula(DiamondFormula(self._path._rhs, self._rhs))
-        self.add_atom(ctx.add_formula(BooleanFormula("|", rhs, lhs)).translate(ctx, step), step)
-
-    def translate_SequencePath(self, ctx, step, data):
-        f = ctx.add_formula(DiamondFormula(self._path._rhs, self._rhs))
-        self.add_atom(ctx.add_formula(DiamondFormula(self._path._lhs, f)).translate(ctx, step), step)
-
-    def translate_CheckPath(self, ctx, step, data):
-        self.add_atom(ctx.add_formula(BooleanFormula("&", self._path._arg, self._rhs)).translate(ctx, step), step)
-
-    def translate_KleeneStarPath(self, ctx, step, data):
-        final = ctx.add_formula(Negation(ctx.add_formula(Next(ctx.add_formula(BooleanConstant(True)), 1, False))))
-        a = ctx.add_formula(BooleanFormula("->", final, self._rhs))
-        b = ctx.add_formula(BooleanFormula("|", self._rhs, ctx.add_formula(DiamondFormula(self._path._arg, self))))
-        self.add_atom(ctx.add_formula(BooleanFormula("&", a, b)).translate(ctx, step), step)
-
-    def translate_SkipPath(self, ctx, step, data):
-        self.add_atom(ctx.add_formula(Next(self._rhs, 1, False)).translate(ctx, step), step)
+    _brackets = ("<", ">")
+    _choice = "|"
+    _check = "&"
+    _weak = False
 
 
 class BoxFormula(DelFormula):
-    def __init__(self, path, rhs):
-        rep = "({}{}{}{})".format("[", path._rep, "]", rhs._rep)
-        DelFormula.__init__(self, rep, "[]", path, rhs)
-
-    def do_translate(self, ctx, step, data):
-        if data.literal is None:
-            attr = "translate_" + self._path.__class__.__name__
-            data.add_literal(ctx.backend)
-            getattr(self, attr)(ctx, step, data)
-
-    def translate_ChoicePath(self, ctx, step, data):
-        lhs = ctx.add_formula(BoxFormula(self._path._lhs, self._rhs))
-        rhs = ctx.add_formula(BoxFormula(self._path._rhs, self._rhs))
-        self.add_atom(ctx.add_formula(BooleanFormula("&", rhs, lhs)).translate(ctx, step), step)
-
-    def translate_SequencePath(self, ctx, step, data):
-        f = ctx.add_formula(BoxFormula(self._path._rhs, self._rhs))
-        self.add_atom(ctx.add_formula(BoxFormula(self._path._lhs, f)).translate(ctx, step), step)
-
-    def translate_CheckPath(self, ctx, step, data):
-        self.add_atom(ctx.add_formula(BooleanFormula("->", self._path._arg, self._rhs)).translate(ctx, step), step)
-
-    def translate_KleeneStarPath(self, ctx, step, data):
-        final = ctx.add_formula(Negation(ctx.add_formula(Next(ctx.add_formula(BooleanConstant(True)), 1, False))))
-        a = ctx.add_formula(BooleanFormula("->", final, self._rhs))
-        b = ctx.add_formula(BooleanFormula("&", self._rhs, ctx.add_formula(BoxFormula(self._path._arg, self))))
-        self.add_atom(ctx.add_formula(BooleanFormula("&", a, b)).translate(ctx, step), step)
-
-    def translate_SkipPath(self, ctx, step, data):
-        self.add_atom(ctx.add_formula(Next(self._rhs, 1, True)).translate(ctx, step), step)
-
-
-# Theory of Formulas {{{1
-
-
-def create_atom(lib, rep, add_formula, positive):
     """
-    Returns the atom corresponding the given theory term.
+    A formula holding if its argument holds after all runs of its path.
+    """
 
-    Throws an error if rep it is not a valid atom.
+    _brackets = ("[", "]")
+    _choice = "&"
+    _check = "->"
+    _weak = True
 
-    Arguments:
-    rep         -- Theory term to translate.
-    add_formula -- Callback to add resulting formulas.
-    positive    -- Boolean indicating the classical sign.
+
+# {{{1 theory terms to formulas
+
+
+def create_atom(lib: Library, rep: TheoryTerm, add_formula: AddFormula, positive: bool) -> BodyFormula:
+    """
+    Convert the given theory term into an atom with the given sign.
+
+    Raises:
+        RuntimeError: If the theory term does not represent an atom.
     """
     if rep.type == TheoryTermType.Symbol:
         return add_formula(Atom(rep.name, [], positive))
-    elif rep.type == TheoryTermType.Function:
+    if rep.type == TheoryTermType.Function:
         if rep.name == "-" and len(rep.arguments) == 1:
             return create_atom(lib, rep.arguments[0], add_formula, not positive)
-        elif rep.name not in g_all_operators:
+        if rep.name not in g_all_operators:
             return add_formula(Atom(rep.name, [create_symbol(lib, arg) for arg in rep.arguments], positive))
     raise RuntimeError(f"invalid atom: {rep}")
 
 
-def create_path(lib, rep, add_formula, check):
+def _is_atom(rep: TheoryTerm) -> bool:
     """
-    Returns the path formula corresponding the given path term.
-
-    Throws an error if rep it is not a valid path formula.
-
-    Arguments:
-    rep         -- Term to translate.
-    add_formula -- Callback to add resulting formuals.
+    Check whether the given theory term represents a positive atom.
     """
-    if rep.type == TheoryTermType.Symbol or (rep.type == TheoryTermType.Function and rep.name not in g_all_operators):
-        if check:
-            return create_atom(lib, rep, add_formula, True)
-        else:
-            return add_formula(
-                SequencePath(add_formula(CheckPath(create_atom(lib, rep, add_formula, True))), add_formula(SkipPath()))
-            )
-    elif rep.type == TheoryTermType.Function:
-        args = rep.arguments
-        if rep.name in g_path_binary_operators:
-            if check:
-                raise RuntimeError(f"invalid dynamic formula: {rep}")
-            lhs = create_path(lib, args[0], add_formula, False)
-            rhs = create_path(lib, args[1], add_formula, False)
-            if rep.name == "+":
-                return add_formula(ChoicePath(lhs, rhs))
-            else:
-                assert rep.name == ";;"
-                return add_formula(SequencePath(lhs, rhs))
-        elif rep.name in g_path_unary_operators:
-            if check:
-                raise RuntimeError(f"invalid dynamic formula: {rep}")
-            if rep.name == "?":
-                arg = create_path(lib, args[0], add_formula, True)
-                return add_formula(CheckPath(arg))
-            else:
-                assert rep.name == "*"
-                arg = create_path(lib, args[0], add_formula, False)
-                return add_formula(KleeneStarPath(arg))
-        elif rep.name == "&":
-            arg = rep.arguments[0]
-            if arg.type == TheoryTermType.Symbol:
-                if not check and arg.name == "true":
-                    return add_formula(SkipPath())
-                if arg.name == "true" or arg.name == "false":
-                    constant = add_formula(BooleanConstant(arg.name == "true"))
-                    return constant if check else add_formula(CheckPath(constant))
-                raise RuntimeError(f"unknown identifier: {rep}")
+    return rep.type == TheoryTermType.Symbol or (
+        rep.type == TheoryTermType.Function and rep.name not in g_all_operators
+    )
+
+
+def _keyword(rep: TheoryTerm, error: str) -> str:
+    """
+    Return the keyword of a theory term of form `&keyword`.
+    """
+    arg = rep.arguments[0]
+    if arg.type != TheoryTermType.Symbol:
+        raise RuntimeError(f"{error}: {rep}")
+    return arg.name
+
+
+def _create_check(lib: Library, rep: TheoryTerm, add_formula: AddFormula) -> BodyFormula:
+    """
+    Convert the argument of a check path into a formula.
+    """
+    if _is_atom(rep):
+        return create_atom(lib, rep, add_formula, True)
+    if rep.type == TheoryTermType.Function and rep.name == "&":
+        keyword = _keyword(rep, "invalid dynamic formula")
+        if keyword in ("true", "false"):
+            return add_formula(BooleanConstant(keyword == "true"))
+        raise RuntimeError(f"unknown identifier: {rep}")
     raise RuntimeError(f"invalid dynamic formula: {rep}")
 
 
-def create_dynamic_formula(lib, rep, add_formula):
+def create_path(lib: Library, rep: TheoryTerm, add_formula: AddFormula) -> Path:
     """
-    Returns the dynamic formula corresponding the given theory term.
+    Convert the given theory term into a path.
 
-    Throws an error if rep it is not a valid formula.
-
-    Arguments:
-    rep         -- Theory term to translate.
-    add_formula -- Callback to add resulting formuals.
+    Raises:
+        RuntimeError: If the theory term does not represent a path.
     """
-    if rep.type == TheoryTermType.Symbol:
+    if _is_atom(rep):
+        check = add_formula(CheckPath(create_atom(lib, rep, add_formula, True)))
+        return add_formula(SequencePath(check, add_formula(SkipPath())))
+    if rep.type == TheoryTermType.Function:
+        args = rep.arguments
+        if rep.name in g_path_binary_operators:
+            lhs = create_path(lib, args[0], add_formula)
+            rhs = create_path(lib, args[1], add_formula)
+            return add_formula(ChoicePath(lhs, rhs) if rep.name == "+" else SequencePath(lhs, rhs))
+        if rep.name == "?":
+            return add_formula(CheckPath(_create_check(lib, args[0], add_formula)))
+        if rep.name == "*":
+            return add_formula(KleeneStarPath(create_path(lib, args[0], add_formula)))
+        if rep.name == "&":
+            keyword = _keyword(rep, "invalid dynamic formula")
+            if keyword == "true":
+                return add_formula(SkipPath())
+            if keyword == "false":
+                return add_formula(CheckPath(add_formula(BooleanConstant(False))))
+            raise RuntimeError(f"unknown identifier: {rep}")
+    raise RuntimeError(f"invalid dynamic formula: {rep}")
+
+
+def create_dynamic_formula(lib: Library, rep: TheoryTerm, add_formula: AddFormula) -> BodyFormula:
+    """
+    Convert the given theory term into a dynamic formula.
+
+    Raises:
+        RuntimeError: If the theory term does not represent a dynamic formula.
+    """
+    if _is_atom(rep):
         return create_atom(lib, rep, add_formula, True)
-    elif rep.type == TheoryTermType.Function:
+    if rep.type == TheoryTermType.Function:
         args = rep.arguments
         if rep.name in g_del_operators:
-            lhs = create_path(lib, args[0], add_formula, False)
+            path = create_path(lib, args[0], add_formula)
             rhs = create_dynamic_formula(lib, args[1], add_formula)
-            if rep.name == ".>*":
-                return add_formula(BoxFormula(lhs, rhs))
-            else:
-                assert rep.name == ".>?"
-                return add_formula(DiamondFormula(lhs, rhs))
-        elif rep.name == "&":
-            arg = rep.arguments[0]
-            if arg.type == TheoryTermType.Symbol:
-                if arg.name == "true" or arg.name == "false":
-                    return add_formula(BooleanConstant(arg.name == "true"))
-                elif arg.name == "final":
-                    return add_formula(BoxFormula(add_formula(SkipPath()), add_formula(BooleanConstant(False))))
-                else:
-                    raise RuntimeError(f"unknown identifier: {rep}")
-            else:
-                raise RuntimeError(f"invalid dynamic formula: {rep}")
-        elif rep.name in g_all_operators:
-            raise RuntimeError(f"invalid dynamic formula: {rep}")
-        else:
-            return create_atom(lib, rep, add_formula, True)
-    else:
-        raise RuntimeError(f"invalid dynamic formula: {rep}")
+            return add_formula(BoxFormula(path, rhs) if rep.name == ".>*" else DiamondFormula(path, rhs))
+        if rep.name == "&":
+            keyword = _keyword(rep, "invalid dynamic formula")
+            if keyword in ("true", "false"):
+                return add_formula(BooleanConstant(keyword == "true"))
+            if keyword == "final":
+                return add_formula(BoxFormula(add_formula(SkipPath()), add_formula(BooleanConstant(False))))
+            raise RuntimeError(f"unknown identifier: {rep}")
+    raise RuntimeError(f"invalid dynamic formula: {rep}")
 
 
-def create_formula(lib, rep, add_formula):
+def _create_temporal(lib: Library, rep: TheoryTerm, add_formula: AddFormula) -> BodyFormula:
     """
-    Returns the temporal formula corresponding the given theory term.
+    Convert a theory term whose name is a temporal operator into a formula.
+    """
+    args = rep.arguments
+    rhs = create_formula(lib, args[-1], add_formula)
+    match rep.name:
+        case "<" | "<:":
+            n = 1 if len(args) == 1 else create_shift(args[0])
+            return rhs if n == 0 else add_formula(Previous(rhs, n, rep.name == "<:"))
+        case ">" | ">:":
+            n = 1 if len(args) == 1 else create_shift(args[0])
+            return rhs if n == 0 else add_formula(Next(rhs, n, rep.name == ">:"))
+        case "<<":
+            return add_formula(Initially(rhs))
+    lhs = None if len(args) == 1 else create_formula(lib, args[0], add_formula)
+    match rep.name:
+        case "<;" | "<:;":
+            assert lhs is not None
+            return add_formula(BooleanFormula("&", add_formula(Previous(lhs, 1, rep.name == "<:;")), rhs))
+        case ";>" | ";>:":
+            assert lhs is not None
+            return add_formula(BooleanFormula("&", lhs, add_formula(Next(rhs, 1, rep.name == ";>:"))))
+        case "<*" | "<?":
+            return add_formula(TelFormulaP(rep.name, lhs, rhs))
+        case ">*" | ">?":
+            formula = add_formula(TelFormulaN(rep.name, lhs, rhs))
+            formula.set_future(add_formula(Next(formula, 1, rep.name == ">*")))
+            return formula
+    assert rep.name == ">>"
+    final = add_formula(Negation(add_formula(Atom("__final", [], True))))
+    formula = add_formula(TelFormulaN(">*", None, add_formula(BooleanFormula("|", final, rhs))))
+    formula.set_future(add_formula(Next(formula, 1, True)))
+    return formula
 
-    Throws an error if rep it is not a valid formula.
 
-    Arguments:
-    rep         -- Theory term to translate.
-    add_formula -- Callback to add resulting formuals.
+def create_formula(lib: Library, rep: TheoryTerm, add_formula: AddFormula) -> BodyFormula:
+    """
+    Convert the given theory term into a temporal formula.
+
+    Raises:
+        RuntimeError: If the theory term does not represent a temporal formula.
     """
     if rep.type == TheoryTermType.Symbol:
         return create_atom(lib, rep, add_formula, True)
-    elif rep.type == TheoryTermType.Function:
-        args = rep.arguments
-        if rep.name in g_binary_operators and len(args) == 2:
-            lhs = create_formula(lib, args[0], add_formula)
-            rhs = create_formula(lib, args[1], add_formula)
-            return add_formula(BooleanFormula(rep.name, lhs, rhs))
-        elif rep.name in g_unary_operators and len(args) == 1:
-            arg = create_formula(lib, args[0], add_formula)
-            return add_formula(Negation(arg))
-        elif rep.name in g_tel_operators:
-            rhs = create_formula(lib, args[-1], add_formula)
-            if rep.name == "<" or rep.name == "<:":
-                lhs = 1 if len(args) == 1 else create_shift(args[0])
-                return rhs if lhs == 0 else add_formula(Previous(rhs, lhs, rep.name == "<:"))
-            elif rep.name == ">" or rep.name == ">:":
-                lhs = 1 if len(args) == 1 else create_shift(args[0])
-                return rhs if lhs == 0 else add_formula(Next(rhs, lhs, rep.name == ">:"))
-            lhs = None if len(args) == 1 else create_formula(lib, args[0], add_formula)
-            if rep.name == "<;" or rep.name == "<:;":
-                return add_formula(BooleanFormula("&", Previous(lhs, 1, rep.name == "<:;"), rhs))
-            elif rep.name == "<*":
-                return add_formula(TelFormulaP("<*", lhs, rhs))
-            elif rep.name == "<?":
-                return add_formula(TelFormulaP("<?", lhs, rhs))
-            elif rep.name == "<<":
-                return add_formula(Initially(rhs))
-            elif rep.name == ";>" or rep.name == ";>:":
-                return add_formula(BooleanFormula("&", lhs, Next(rhs, 1, rep.name == ";>:")))
-            elif rep.name == ">*":
-                formula = add_formula(TelFormulaN(">*", lhs, rhs))
-                formula.set_future(add_formula(Next(formula, 1, True)))
-                return formula
-            elif rep.name == ">?":
-                formula = add_formula(TelFormulaN(">?", lhs, rhs))
-                formula.set_future(add_formula(Next(formula, 1, False)))
-                return formula
-            else:
-                assert rep.name == ">>"
-                rhs = add_formula(
-                    BooleanFormula("|", add_formula(Negation(add_formula(Atom("__final", [], True)))), rhs)
-                )
-                formula = add_formula(TelFormulaN(">*", None, rhs))
-                formula.set_future(add_formula(Next(formula, 1, True)))
-                return formula
-        elif rep.name == "&":
-            arg = rep.arguments[0]
-            if arg.type == TheoryTermType.Symbol:
-                if arg.name == "initial" or arg.name == "final":
-                    name = f"__{arg.name}"
-                    return add_formula(Atom(name, [], True))
-                elif arg.name == "true" or arg.name == "false":
-                    return add_formula(BooleanConstant(arg.name == "true"))
-                else:
-                    raise RuntimeError(f"unknown identifier: {rep}")
-            else:
-                raise RuntimeError(f"invalid temporal formula: {rep}")
-        else:
-            return create_atom(lib, rep, add_formula, True)
-    else:
+    if rep.type != TheoryTermType.Function:
         raise RuntimeError(f"invalid temporal formula: {rep}")
+    args = rep.arguments
+    if rep.name in g_binary_operators and len(args) == 2:
+        lhs = create_formula(lib, args[0], add_formula)
+        rhs = create_formula(lib, args[1], add_formula)
+        return add_formula(BooleanFormula(rep.name, lhs, rhs))
+    if rep.name in g_unary_operators and len(args) == 1:
+        return add_formula(Negation(create_formula(lib, args[0], add_formula)))
+    if rep.name in g_tel_operators:
+        return _create_temporal(lib, rep, add_formula)
+    if rep.name == "&":
+        keyword = _keyword(rep, "invalid temporal formula")
+        if keyword in ("initial", "final"):
+            return add_formula(Atom(f"__{keyword}", [], True))
+        if keyword in ("true", "false"):
+            return add_formula(BooleanConstant(keyword == "true"))
+        raise RuntimeError(f"unknown identifier: {rep}")
+    return create_atom(lib, rep, add_formula, True)
 
 
-def translate_conjunction(formulas, add_formula):
+def translate_conjunction(formulas: list[BodyFormula], add_formula: AddFormula) -> BodyFormula:
     """
-    Return a formula corresponding to the conjunction of the given
-    formulas.
-
-    Arguments:
-    formulas    -- List of temporal formulas.
-    add_formula -- Callback to add resulting formuals.
+    Return a formula corresponding to the conjunction of the given formulas.
     """
-    if len(formulas) == 0:
+    if not formulas:
         return BooleanConstant(True)
-
     formulas.sort(key=lambda x: x._rep)
     formula = formulas[0]
     for x in formulas[1:]:
@@ -1001,29 +746,31 @@ def translate_conjunction(formulas, add_formula):
     return formula
 
 
-def translate_elements(lib, elements, add_formula, dynamic):
+def translate_elements(
+    lib: Library, elements: Sequence[TheoryElement], add_formula: AddFormula, dynamic: bool
+) -> BodyFormula:
     """
-    Translate the given conjunction of elements and return a formula.
+    Translate the given theory elements into a conjunction.
 
-    This translation is corresponds to the handling of conditional literals
-    in clingo. The difference is that here only the classical case is
-    supported.
+    This corresponds to the handling of conditional literals in clingo except
+    that only the classical case is supported.
 
-    Arguments:
-    elements    -- List of theory elements.
-    add_formula -- Callback to add resulting formuals.
+    Args:
+        lib: The library to store symbols in.
+        elements: The theory elements to translate.
+        add_formula: Callback to add formulas.
+        dynamic: Whether the elements are dynamic or temporal formulas.
+
+    Returns:
+        The resulting formula.
     """
+    create = create_dynamic_formula if dynamic else create_formula
     formulas = []
-
     for element in elements:
-        if dynamic:
-            formulas.append(create_dynamic_formula(lib, element.tuple[0], add_formula))
-        else:
-            formulas.append(create_formula(lib, element.tuple[0], add_formula))
-        if len(element.condition) > 0:
-            condition = translate_conjunction(
-                [add_formula(NumericLiteral(literal)) for literal in element.condition], add_formula
-            )
-            formulas[-1] = add_formula(BooleanFormula("->", condition, formulas[-1]))
-
+        formula = create(lib, element.tuple[0], add_formula)
+        if element.condition:
+            literals: list[BodyFormula] = [add_formula(NumericLiteral(literal)) for literal in element.condition]
+            condition = translate_conjunction(literals, add_formula)
+            formula = add_formula(BooleanFormula("->", condition, formula))
+        formulas.append(formula)
     return translate_conjunction(formulas, add_formula)

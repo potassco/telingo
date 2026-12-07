@@ -1,13 +1,16 @@
 """
-This module exports functions to translate (ground) theory atoms to rules via
-clingo's backend.
+Translation of (ground) temporal theory atoms into rules via clingo's backend.
 """
 
+from collections.abc import Hashable
+from typing import cast
+
+from clingo.backend import Backend
 from clingo.control import Control
 from clingo.core import Library
 
 from .body import translate_elements
-from .formula import Context
+from .formula import Context, Formula, Representable, RepresentableT
 from .head import translate_formula
 
 __all__ = ["Theory"]
@@ -15,94 +18,73 @@ __all__ = ["Theory"]
 
 class Theory:
     """
-    Class holding a set of formulas.
-
-    Formulas can be added to this theory incrementally. Such formulas are then
-    also incrementally translated into rules.
-
-    Members:
-    __formulas      -- A dictionary of formulas mapping string representations
-                       to actual formulas.
-    __todo_keys     -- Set of keys of formulas that still have to be translated
-                       (makes sure that formulas in the todo list appear only
-                       once).
-    __todo          -- List of formulas to translate.
-    __false_literal -- A literal that is false used during translation.
+    A set of formulas translated incrementally into rules.
     """
 
-    def __init__(self, lib: Library):
+    def __init__(self, lib: Library) -> None:
         """
-        Initializes an empty theory.
+        Initialize an empty theory storing symbols in the given library.
         """
-        self.__lib = lib
-        self.__formulas = {}
-        self.__todo_keys = set()
-        self.__todo = []
-        self.__false_literal = None
+        self._lib = lib
+        # map from unique representations to formulas
+        self._formulas: dict[Hashable, Representable] = {}
+        # keys of the formulas in the todo list (to avoid duplicates)
+        self._todo_keys: set[tuple[int, Hashable]] = set()
+        # formulas to translate with their steps
+        self._todo: list[tuple[int, Formula]] = []
+        self._false_literal: int | None = None
 
-    def add_formula(self, formula):
+    def add_formula(self, formula: RepresentableT) -> RepresentableT:
         """
-        Add the given formula to the theory.
-        """
-        formula = self.__formulas.setdefault(formula._rep, formula)
-        return formula
+        Add the given formula.
 
-    def add_todo(self, formula, step):
+        Returns:
+            An equivalent formula added before or the formula itself.
         """
-        Add the given formula to the todo list.
+        return cast(RepresentableT, self._formulas.setdefault(formula._rep, formula))
 
-        Arguments:
-        formula -- The formula to add.
-        step    -- The step at which to translate the formula.
+    def add_todo(self, formula: Formula, step: int) -> None:
+        """
+        Add the given formula to be translated at the given step.
         """
         key = (step, formula._rep)
-        if key not in self.__todo_keys:
-            self.__todo_keys.add(key)
-            self.__todo.append((step, formula))
+        if key not in self._todo_keys:
+            self._todo_keys.add(key)
+            self._todo.append((step, formula))
 
-    def false_literal(self, backend):
+    def false_literal(self, backend: Backend) -> int:
         """
-        Returns a false program literal.
+        Return a literal that is always false.
 
-        Arguments:
-        backend -- The backend to add the literal to if there is no false
-                   literal yet.
+        The literal is added to the given backend on first use.
         """
-        if self.__false_literal is None:
-            self.__false_literal = backend.atom()
-        return self.__false_literal
+        if self._false_literal is None:
+            self._false_literal = backend.atom()
+        return self._false_literal
 
     def translate(self, horizon: int, prg: Control) -> None:
         """
-        Translates the next step for the given horizon.
+        Translate the theory atoms of the given control object.
 
-        Also adds theory atoms from prg.
-
-        Arguments:
-        horizon -- The current horizon.
-        prg     -- Control object (with theory atoms).
+        All pending formulas are translated for the given horizon.
         """
-        lib = self.__lib
+        lib = self._lib
         for atom in prg.base.theory:
             name = atom.name
             if len(name.arguments) != 1:
                 continue
             step = name.arguments[0].number
-            if name.name == "del":
-                formula = translate_elements(lib, atom.elements, self.add_formula, True)
-                formula.add_atom(atom.literal, step)
-                self.add_todo(formula, step)
-            elif name.name == "tel":
-                formula = translate_elements(lib, atom.elements, self.add_formula, False)
-                formula.add_atom(atom.literal, step)
-                self.add_todo(formula, step)
-            elif name.name == "__tel_head":
-                formula = translate_formula(lib, atom, self.add_formula)
-                self.add_todo(formula, step)
+            match name.name:
+                case "del" | "tel":
+                    formula = translate_elements(lib, atom.elements, self.add_formula, name.name == "del")
+                    formula.add_atom(atom.literal, step)
+                    self.add_todo(formula, step)
+                case "__tel_head":
+                    self.add_todo(translate_formula(lib, atom, self.add_formula), step)
 
-        if self.__todo:
-            todo, self.__todo, self.__todo_keys = self.__todo, [], set()
-            with prg.backend as b:
-                ctx = Context(lib, b, prg.base, self.add_todo, self.add_formula, self.false_literal, horizon)
+        if self._todo:
+            todo, self._todo, self._todo_keys = self._todo, [], set()
+            with prg.backend as backend:
+                ctx = Context(lib, backend, prg.base, self.add_todo, self.add_formula, self.false_literal, horizon)
                 for step, formula in todo:
                     formula.translate(ctx, step)

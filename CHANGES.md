@@ -11,6 +11,8 @@
 - report an error for negative step counts in temporal formulas
 - fix crashes for atoms with arguments and `&false` used as paths in dynamic
   formulas
+- fix release formulas nested in head formulas, which were treated like until
+  formulas
 - switch to `pyproject.toml` based packaging following the Potassco Python
   project template (nox, ruff, ty, and pre-commit)
 - drop Ubuntu PPA and conda packages

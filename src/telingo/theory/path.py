@@ -2,83 +2,95 @@
 Path expressions of dynamic formulas.
 """
 
-__all__ = ["BinaryPath", "CheckPath", "ChoicePath", "KleeneStarPath", "Path", "SequencePath", "SkipPath", "UnaryPath"]
+from dataclasses import dataclass
+from functools import cached_property
+from typing import TYPE_CHECKING, TypeAlias
+
+if TYPE_CHECKING:
+    from .body import BodyFormula
+
+__all__ = ["CheckPath", "ChoicePath", "KleeneStarPath", "Path", "SequencePath", "SkipPath"]
 
 
-class Path:
+@dataclass(frozen=True)
+class SkipPath:
     """
-    Base class of all path
-
-    Members:
-    __rep  -- unique string representation of the path
-    """
-
-    def __init__(self, rep):
-        """
-        Initializes a formula with the given string representation.
-        """
-        self.__rep = rep
-
-    @property
-    def _rep(self):
-        """
-        Return the unique string representaiton of the formula.
-        """
-        return self.__rep
-
-
-class SkipPath(Path):
-    def __init__(self):
-        Path.__init__(self, "(&skip)")
-
-
-class BinaryPath(Path):
-    """
-    Members:
-    _lhs
-    _rhs
-
+    The path advancing one step.
     """
 
-    def __init__(self, rep, lhs, rhs):
-        self._lhs = lhs
-        self._rhs = rhs
-        Path.__init__(self, rep)
+    @cached_property
+    def _rep(self) -> str:
+        """
+        The unique representation of the path.
+        """
+        return "(&skip)"
 
 
-class ChoicePath(BinaryPath):
-    def __init__(self, lhs, rhs):
-        BinaryPath.__init__(self, f"({lhs._rep}+{rhs._rep})", lhs, rhs)
-
-
-class SequencePath(BinaryPath):
-    def __init__(self, lhs, rhs):
-        BinaryPath.__init__(self, f"({lhs._rep};;{rhs._rep})", lhs, rhs)
-
-
-class UnaryPath(Path):
+@dataclass(frozen=True)
+class CheckPath:
     """
-    Members:
-    __arg
+    The path checking that a formula holds without advancing.
     """
 
-    def __init__(self, rep, arg):
-        self.__arg = arg
-        Path.__init__(self, rep)
+    arg: "BodyFormula"
 
-    @property
-    def _arg(self):
+    @cached_property
+    def _rep(self) -> str:
         """
-        Return the unique string representaiton of the formula.
+        The unique representation of the path.
         """
-        return self.__arg
+        return f"({self.arg._rep}?)"
 
 
-class CheckPath(UnaryPath):
-    def __init__(self, arg):
-        UnaryPath.__init__(self, f"({arg._rep}?)", arg)
+@dataclass(frozen=True)
+class ChoicePath:
+    """
+    The path following either one of two paths.
+    """
+
+    lhs: "Path"
+    rhs: "Path"
+
+    @cached_property
+    def _rep(self) -> str:
+        """
+        The unique representation of the path.
+        """
+        return f"({self.lhs._rep}+{self.rhs._rep})"
 
 
-class KleeneStarPath(UnaryPath):
-    def __init__(self, arg):
-        UnaryPath.__init__(self, f"({arg._rep}*)", arg)
+@dataclass(frozen=True)
+class SequencePath:
+    """
+    The path following one path after the other.
+    """
+
+    lhs: "Path"
+    rhs: "Path"
+
+    @cached_property
+    def _rep(self) -> str:
+        """
+        The unique representation of the path.
+        """
+        return f"({self.lhs._rep};;{self.rhs._rep})"
+
+
+@dataclass(frozen=True)
+class KleeneStarPath:
+    """
+    The path following a path an arbitrary number of times.
+    """
+
+    arg: "Path"
+
+    @cached_property
+    def _rep(self) -> str:
+        """
+        The unique representation of the path.
+        """
+        return f"({self.arg._rep}*)"
+
+
+Path: TypeAlias = SkipPath | CheckPath | ChoicePath | SequencePath | KleeneStarPath
+"""A path expression."""

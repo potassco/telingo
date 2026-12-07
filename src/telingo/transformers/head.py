@@ -5,6 +5,7 @@ Formulas are turned into theory atoms plus auxiliary rules.
 """
 
 from collections.abc import Iterable, Iterator, Sequence
+from dataclasses import dataclass
 from functools import singledispatch, singledispatchmethod
 from operator import itemgetter
 from typing import Any, ClassVar, TypeAlias, TypeGuard
@@ -93,17 +94,14 @@ def _invalid_head(x: Any) -> RuntimeError:
 # {{{1 intervals
 
 
+@dataclass
 class Interval:
     """
     A half-open interval [left, right).
     """
 
-    def __init__(self, left: float, right: float) -> None:
-        """
-        Create the interval [left, right).
-        """
-        self.left = left
-        self.right = right
+    left: float
+    right: float
 
     def before(self, other: "Interval") -> bool:
         """
@@ -207,7 +205,7 @@ class IntervalSet:
         """
         Return the interval set in mathematical notation.
         """
-        return "{{{}}}".format(",".join(str(x) for x in self._elements))
+        return f"{{{','.join(str(x) for x in self._elements)}}}"
 
 
 # {{{1 parse_raw_formula
@@ -217,11 +215,12 @@ class TheoryParser:
     """
     Parser for temporal formulas.
 
-    Constants:
-    unary  -- Boolean to mark unary operators.
-    binary -- Boolean to mark binary operators.
-    left   -- Boolean to mark left associativity.
-    right  -- Boolean to mark right associativity.
+    Attributes:
+        unary: Marks unary operators.
+        binary: Marks binary operators.
+        left: Marks left associativity.
+        right: Marks right associativity.
+        table: Maps operators to their priority and associativity.
     """
 
     unary, binary = True, False

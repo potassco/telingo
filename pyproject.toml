@@ -68,6 +68,7 @@ fail_under = 100
 exclude_lines = [
     "raise NotImplementedError",
     "nocoverage",
+    "if TYPE_CHECKING:",
     "assert",
     "\\.\\.\\.",
 ]
@@ -83,7 +84,6 @@ ignore = ["E741", "D200", "D203", "D212", "D413", "ANN401"]
 [tool.ruff.lint.per-file-ignores]
 "noxfile.py" = ["ANN"]
 "tests/*" = ["D", "ANN"]
-"src/telingo/theory/*" = ["D", "ANN", "ARG"]
 
 # TODO: remove once clingo 6 is released on PyPI
 [[tool.uv.index]]

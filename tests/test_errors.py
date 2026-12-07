@@ -82,6 +82,10 @@ class TestBody(unittest.TestCase):
         self.assertEqual(solve("#program initial. :- not &del{ p(1) .>? r }. p(1). r'."), [["r(1)", "p(1,0)"]])
         self.assertEqual(solve("#program initial. :- not &del{ ?p(1) .>? r }. p(1). r."), [["r(0)", "p(1,0)"]])
 
+    def test_check_constant(self):
+        self.assertEqual(solve("#program initial. :- not &del{ ?(&true) .>* r }."), [])
+        self.assertEqual(solve("#program initial. :- not &del{ ?(&false) .>* r }."), [[]])
+
     def test_path_false(self):
         # there are no paths along &false
         self.assertEqual(solve("#program initial. :- not &del{ &false .>* r }."), [[]])
@@ -90,6 +94,13 @@ class TestBody(unittest.TestCase):
     def test_previous_next(self):
         # the inner next operator is translated within the horizon
         self.assertEqual(solve("{p}. #program initial. :- not &tel { > < > p }."), [["p(0)", "p(1)"], ["p(1)"]])
+
+    def test_head_release(self):
+        # release formulas nested in head formulas are translated as release
+        # formulas when moved into rule bodies
+        self.assertEqual(
+            solve("&tel { (>: (>* &final)) | r }. #program final. p.", imin=3), [["p(0)"], ["p(1)"], ["p(2)", "r(0)"]]
+        )
 
     def test_future_without_atoms(self):
         self.assertEqual(solve("p' :- q."), [[]])
@@ -216,11 +227,11 @@ class TestHelpers(unittest.TestCase):
 
 
 class TestTheoryHead(unittest.TestCase):
-    def test_visitor(self):
-        a = hd.TelAtom(True, "a", [])
-        formula = hd.TelClause([a, hd.TelNegation(a), hd.TelUntil(None, a, True)], True)
-        self.assertEqual(hd.TelTransformer()(formula), formula)
-        self.assertRaises(TypeError, hd.TelTransformer(), 1)
+    def test_shifted(self):
+        # shifted formulas only occur after shifting
+        shifted = hd.TelShift(1, hd.TelAtom(True, "a", []))
+        self.assertIs(hd.shift_formula(shifted, 1), shifted)
+        self.assertRaises(TypeError, hd.head_formula_to_body_formula, shifted, lambda x: x)
 
     def test_str(self):
         a = hd.TelAtom(True, "a", [])
@@ -229,4 +240,3 @@ class TestTheoryHead(unittest.TestCase):
         self.assertEqual(str(hd.TelShift(-1, a)), "(~(~(1<a)))")
         self.assertEqual(str(hd.TelShift(1, a)), "(~(~(1>a)))")
         self.assertEqual(repr(hd.HeadFormula(0, a, 1)), f"HeadFormula(0,{a!r})")
-
