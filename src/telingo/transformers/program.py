@@ -110,9 +110,6 @@ class ProgramTransformer(Transformer):
         self._negation = False
         # whether the current statement is a normal rule
         self._normal = False
-        # the maximum number of steps a rule looks into the future (stored in
-        # a list to pass it by reference)
-        self._max_shift = [0]
         # the name of the current program part
         self._part = "initial"
         self._term_transformer = TermTransformer(lib, future_predicates)
@@ -154,7 +151,7 @@ class ProgramTransformer(Transformer):
         """
         Add a time parameter to an atom outside of a rule head or body.
         """
-        return self._term_transformer(atom, False, True, False, self._max_shift)
+        return self._term_transformer(atom, False, True, False)
 
     # {{{1 entry point
 
@@ -166,10 +163,38 @@ class ProgramTransformer(Transformer):
         """
         if self._final:
             stm = self._append_final(stm)
-        ret = self.visit(stm)
-        if ret is False:
-            return None
-        return stm if ret is None else ret
+        if isinstance(stm, StatementRule):
+            return self._transform_rule(stm)
+        return self(stm)
+
+    def _transform_rule(self, rule: StatementRule) -> StatementRule | None:
+        """
+        Transform the given rule.
+
+        The head and body of the rule are visited in the right context.
+        Returns None if the rule has been moved into a separate program part.
+        """
+        lib = self.lib
+        try:
+            self._head = True
+            self._term_transformer.max_shift = 0
+            self._constraint = is_constraint(rule)
+            self._normal = is_normal(rule)
+            head = self(rule.head)
+            self._head = False
+            body = [self(lit) for lit in rule.body]
+            rule = rule.update(lib, head=head, body=body)
+            shift = self._term_transformer.max_shift
+            if shift > 0 and not self._final:
+                final = self._append_final(rule, time_term(lib, rule.location, g_time_parameter_name_alt))
+                self._constraint_parts.setdefault((self._part, shift), []).append((final, rule))
+                return None
+        finally:
+            self._head = False
+            self._term_transformer.max_shift = 0
+            self._constraint = False
+            self._normal = False
+        return rule
 
     # {{{1 visitor
 
@@ -179,36 +204,6 @@ class ProgramTransformer(Transformer):
         Rewrite temporal operators in the given node.
         """
         return self.fallback(node)
-
-    @visit.register
-    def _(self, rule: StatementRule) -> StatementRule | bool:
-        """
-        Set the state flags when visiting a rule.
-
-        After that the head and body of the rule are visited in the right
-        context. Returns False if the rule has been moved into a separate
-        program part.
-        """
-        lib = self.lib
-        try:
-            self._head = True
-            self._max_shift = [0]
-            self._constraint = is_constraint(rule)
-            self._normal = is_normal(rule)
-            head = self(rule.head)
-            self._head = False
-            body = [self(lit) for lit in rule.body]
-            rule = rule.update(lib, head=head, body=body)
-            if self._max_shift[0] > 0 and not self._final:
-                final = self._append_final(rule, time_term(lib, rule.location, g_time_parameter_name_alt))
-                self._constraint_parts.setdefault((self._part, self._max_shift[0]), []).append((final, rule))
-                return False
-        finally:
-            self._head = False
-            self._max_shift = [0]
-            self._constraint = False
-            self._normal = False
-        return rule
 
     def _visit_literal(self, literal: Any) -> Any:
         """
@@ -240,7 +235,7 @@ class ProgramTransformer(Transformer):
         replace_future = head
         fail_future = not self._constraint and (not head or not self._normal)
         fail_past = head
-        atom = self._term_transformer(literal.atom, replace_future, fail_future, fail_past, self._max_shift)
+        atom = self._term_transformer(literal.atom, replace_future, fail_future, fail_past)
         return literal.update(self.lib, atom=atom)
 
     def _visit_conditional(self, node: Any) -> Any:
@@ -301,7 +296,7 @@ class ProgramTransformer(Transformer):
         name = _theory_name(atom.name)
         if name is None:
             return None
-        sign = getattr(atom, "sign", Sign.NoSign)
+        sign = atom.sign if isinstance(atom, BodyTheoryAtom) else Sign.NoSign
         if name == "del":
             if not negation and not self._constraint:
                 raise RuntimeError(f"dynamic formulas not supported in this context: {str_location(atom.location)}")
@@ -319,7 +314,7 @@ class ProgramTransformer(Transformer):
                 if len(element.tuple) != 1:
                     raise RuntimeError(f"invalid temporal formula: {str_location(atom.location)}")
                 elements.append(element.update(lib, condition=[self(lit) for lit in element.condition]))
-            term = self._term_transformer(atom.name, False, True, True, self._max_shift)
+            term = self._term_transformer(atom.name, False, True, True)
             return atom.update(lib, name=term, elements=elements)
         if name in ("initial", "final", "true", "false"):
             return self._replace_theory_atom(atom, sign, name)

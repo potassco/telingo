@@ -7,7 +7,6 @@ Formulas are turned into theory atoms plus auxiliary rules.
 from collections.abc import Iterable, Iterator, Sequence
 from dataclasses import dataclass
 from functools import singledispatch, singledispatchmethod
-from operator import itemgetter
 from typing import Any, ClassVar, TypeAlias, TypeGuard
 
 from clingo.ast.body import BodySimpleLiteral
@@ -54,7 +53,7 @@ __all__ = [
 ]
 
 g_tel_false_atom = "__false"
-g_tel_keywords = ["true", "false", "final", "initial"]
+g_tel_keywords = frozenset({"true", "false", "final", "initial"})
 g_tel_shift_variable = "__S"
 
 Bound: TypeAlias = int | float | Term
@@ -614,10 +613,10 @@ def transform_theory_atom(
     atoms: list[tuple[Term, Range]] = []
     atom = TheoryAtomTransformer(lib, atoms).atom(x)
 
-    # maps atoms to a set of numeric ranges
-    numeric: dict[Term, tuple[Term, IntervalSet]] = {}
-    # maps ranges to a set of symbolic ranges
-    other: dict[tuple[Term, Term], tuple[tuple[Term, Term], dict[Term, Term]]] = {}
+    # maps atoms to their numeric ranges
+    numeric: dict[Term, IntervalSet] = {}
+    # maps symbolic ranges to their atoms
+    other: dict[tuple[Term, Term], set[Term]] = {}
 
     # add to symbolic ranges converting numeric ranges
     def add(atm: Term, lhs: Bound, rhs: Bound) -> None:
@@ -628,27 +627,22 @@ def transform_theory_atom(
         elif isinstance(rhs, int | float):
             rhs = TermSymbolic(lib, atom.location, Number(lib, int(rhs)))
 
-        rng = (lhs, rhs)
-        other.setdefault(rng, (rng, {}))[1].setdefault(atm, atm)
+        other.setdefault((lhs, rhs), set()).add(atm)
 
     # split into numeric and symbolic ranges
     for atm, (lhs, rhs) in atoms:
         if isinstance(lhs, int | float) and isinstance(rhs, int | float):
-            numeric.setdefault(atm, (atm, IntervalSet()))[1].add((lhs, rhs + 1))
+            numeric.setdefault(atm, IntervalSet()).add((lhs, rhs + 1))
         else:
             add(atm, lhs, rhs)
 
     # add combined numeric ranges as symbolic ranges
-    for atm, rngs in numeric.values():
+    for atm, rngs in numeric.items():
         for lhs, rhs in rngs:
             add(atm, lhs, rhs - 1)
 
-    # flatten symbolic ranges into a list
-    ranges = []
-    for _, (rng, rng_atoms) in sorted(other.items(), key=itemgetter(0)):
-        ranges.append((rng, [atm for _, atm in sorted(rng_atoms.items(), key=itemgetter(0))]))
-
-    return atom, ranges
+    # flatten symbolic ranges into a sorted list
+    return atom, [(rng, sorted(other[rng])) for rng in sorted(other)]
 
 
 # {{{1 get_variables
@@ -669,7 +663,7 @@ def get_variables(lib: Library, x: Any) -> list[TermVariable]:
         variables[node.name] = TermVariable(lib, node.location, node.name)
 
     collect(x)
-    return [val for _, val in sorted(variables.items(), key=itemgetter(0))]
+    return [variables[name] for name in sorted(variables)]
 
 
 # {{{1 transform_head
@@ -689,14 +683,14 @@ class HeadTransformer:
         self.signatures: set[tuple[str, int]] = set()
         """Signatures of auxiliary predicates introduced by the transformation."""
 
-    def _aux_atom(self, location: Location, variables: Sequence[Term], inc: int = 1) -> LiteralSymbolic:
+    def _aux_name(self, arity: int) -> str:
         """
-        Create an auxiliary atom over the given variables.
+        Create a fresh name for an auxiliary predicate with the given arity.
         """
-        self._num_aux += inc
-        name = f"__aux_{self._num_aux - 1}"
-        self.signatures.add((name, len(variables)))
-        return _literal(self.lib, location, _function(self.lib, location, name, variables))
+        name = f"__aux_{self._num_aux}"
+        self._num_aux += 1
+        self.signatures.add((name, arity))
+        return name
 
     def transform(self, atom: HeadTheoryAtom) -> tuple[LiteralSymbolic, list[Statement]]:
         """
@@ -713,8 +707,9 @@ class HeadTransformer:
         variables = get_variables(lib, atom)
         param = time_term(lib, loc)
         shift = TermVariable(lib, loc, g_tel_shift_variable)
-        aux = self._aux_atom(loc, [*variables, param])
-        saux = self._aux_atom(loc, [*variables, shift], inc=0)
+        aux_name = self._aux_name(len(variables) + 1)
+        aux = _literal(lib, loc, _function(lib, loc, aux_name, [*variables, param]))
+        saux = _literal(lib, loc, _function(lib, loc, aux_name, [*variables, shift]))
 
         rules: list[Statement] = [
             external(lib, loc, false, []),

@@ -26,9 +26,8 @@ def parse_term(t):
 
 def transform_term(s, replace_future=False, fail_future=False, fail_past=False):
     a = set()
-    m = [0]
     t = tt.TermTransformer(LIB, a)
-    return str(t(parse_term(s), replace_future, fail_future, fail_past, m)), a, m[0]
+    return str(t(parse_term(s), replace_future, fail_future, fail_past)), a, t.max_shift
 
 
 class TestTermTransformer(unittest.TestCase):
@@ -241,7 +240,7 @@ class TestProgramTransformer(unittest.TestCase):
         self.assertRaisesRegex(RuntimeError, "initially operator cannot be used with primes", transform_program, "_p'.")
         self.assertRaisesRegex(RuntimeError, "finally operator not yet supported", transform_program, "p_.")
         self.assertRaisesRegex(
-            RuntimeError, "finally and initially operator cannot used together", transform_program, "_p_."
+            RuntimeError, "finally and initially operator cannot be used together", transform_program, "_p_."
         )
         self.assertRaisesRegex(RuntimeError, "past atoms not supported", transform_program, "_p :- q.")
         self.assertRaisesRegex(RuntimeError, "dynamic formulas not supported", transform_program, "&del{a}.")

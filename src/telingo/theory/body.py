@@ -4,6 +4,7 @@ Translation of (ground) theory atoms in rule bodies into rules.
 
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from functools import reduce
 from typing import ClassVar
 
 from clingo.backend import Backend, ExternalType
@@ -441,17 +442,30 @@ class TelFormulaP(TelFormula):
     A since or trigger formula.
     """
 
+    def __init__(self, op: str, lhs: BodyFormula | None, rhs: BodyFormula) -> None:
+        """
+        Initialize the formula with its operator and arguments.
+        """
+        super().__init__(op, lhs, rhs)
+        # the number of steps translated so far
+        self._translated = 0
+
     def do_translate(self, ctx: Context, step: int, data: StepData) -> None:
         """
         Translate the formula inductively over the previous steps.
+
+        Missing previous steps are translated first in ascending order to
+        avoid deep recursion.
         """
         if data.literal is None:
             assert step in range(ctx.horizon + 1)
+            for previous in range(self._translated, step):
+                self.translate(ctx, previous)
             if step == 0:
                 data.literal = self._rhs.translate(ctx, step)
             else:
-                pre = self.translate(ctx, step - 1)
-                self._translate(ctx, step, data, pre)
+                self._translate(ctx, step, data, self.translate(ctx, step - 1))
+            self._translated = step + 1
 
 
 class TelFormulaN(TelFormula):
@@ -733,17 +747,14 @@ def create_formula(lib: Library, rep: TheoryTerm, add_formula: AddFormula) -> Bo
     return create_atom(lib, rep, add_formula, True)
 
 
-def translate_conjunction(formulas: list[BodyFormula], add_formula: AddFormula) -> BodyFormula:
+def translate_conjunction(formulas: Sequence[BodyFormula], add_formula: AddFormula) -> BodyFormula:
     """
     Return a formula corresponding to the conjunction of the given formulas.
     """
     if not formulas:
         return BooleanConstant(True)
-    formulas.sort(key=lambda x: x._rep)
-    formula = formulas[0]
-    for x in formulas[1:]:
-        formula = add_formula(BooleanFormula("&", formula, x))
-    return formula
+    first, *rest = sorted(formulas, key=lambda x: x._rep)
+    return reduce(lambda lhs, rhs: add_formula(BooleanFormula("&", lhs, rhs)), rest, first)
 
 
 def translate_elements(
@@ -769,7 +780,7 @@ def translate_elements(
     for element in elements:
         formula = create(lib, element.tuple[0], add_formula)
         if element.condition:
-            literals: list[BodyFormula] = [add_formula(NumericLiteral(literal)) for literal in element.condition]
+            literals = [add_formula(NumericLiteral(literal)) for literal in element.condition]
             condition = translate_conjunction(literals, add_formula)
             formula = add_formula(BooleanFormula("->", condition, formula))
         formulas.append(formula)

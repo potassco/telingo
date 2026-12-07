@@ -43,11 +43,11 @@ class TermTransformer(Transformer):
       replaced by a special future atom.
     - `fail_future`: Fail if the atom refers to the future.
     - `fail_past`: Fail if the atom refers to the past.
-    - `max_shift`: The maximum number of steps terms look into the future. A
-      list with one integer element that is updated in place.
 
     Attributes:
         future_predicates: The set of predicates referring to the future.
+        max_shift: The maximum number of steps the transformed atoms look into
+            the future (if they are not replaced by future atoms).
     """
 
     def __init__(self, lib: Library, future_predicates: set[FuturePredicate]) -> None:
@@ -56,6 +56,7 @@ class TermTransformer(Transformer):
         """
         super().__init__(lib)
         self.future_predicates = future_predicates
+        self.max_shift = 0
         self._positive = True
 
     def _get_param(
@@ -66,7 +67,6 @@ class TermTransformer(Transformer):
         replace_future: bool,
         fail_future: bool,
         fail_past: bool,
-        max_shift: list[int],
     ) -> tuple[str, list[Term]]:
         """
         Strip previous and next operators from function names.
@@ -114,7 +114,7 @@ class TermTransformer(Transformer):
             if n.endswith("'") or name.startswith("'") or name.endswith("'"):
                 raise RuntimeError(f"finally operator cannot be used with primes: {str_location(location)}")
             if initially:
-                raise RuntimeError(f"finally and initially operator cannot used together: {str_location(location)}")
+                raise RuntimeError(f"finally and initially operator cannot be used together: {str_location(location)}")
             raise RuntimeError(f"finally operator not yet supported: {str_location(location)}")
 
         params: list[Term] = [time_term(lib, location)]
@@ -128,7 +128,7 @@ class TermTransformer(Transformer):
                 n = g_future_prefix + n
                 params.insert(0, TermSymbolic(lib, location, Number(lib, shift)))
             else:
-                max_shift[0] = max(max_shift[0], shift)
+                self.max_shift = max(self.max_shift, shift)
         if shift != 0:
             params[-1] = TermBinaryOperation(
                 lib, location, params[-1], BinaryOperator.Plus, TermSymbolic(lib, location, Number(lib, shift))

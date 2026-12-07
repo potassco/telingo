@@ -13,6 +13,7 @@
   formulas
 - fix release formulas nested in head formulas, which were treated like until
   formulas
+- fix recursion errors for past formulas first needed at a late step
 - switch to `pyproject.toml` based packaging following the Potassco Python
   project template (nox, ruff, ty, and pre-commit)
 - drop Ubuntu PPA and conda packages

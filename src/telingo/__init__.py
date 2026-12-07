@@ -11,7 +11,7 @@ import sys
 from collections.abc import Callable, Iterable, Sequence
 from importlib.metadata import PackageNotFoundError, version
 from textwrap import dedent
-from typing import TypeAlias
+from typing import Literal, TypeAlias
 
 from clingo.app import App, AppOptions
 from clingo.ast import Program
@@ -24,7 +24,7 @@ from clingo.symbol import Function, Number
 from .theory import Theory
 from .transformers import FutureSignature, ProgramPart, transform
 
-__all__ = ["ModelCallback", "TelApp", "imain", "transform"]
+__all__ = ["ModelCallback", "StopCriterion", "TelApp", "imain", "transform"]
 
 try:
     __version__ = version("telingo")
@@ -33,6 +33,9 @@ except PackageNotFoundError:  # nocoverage
 
 ModelCallback: TypeAlias = Callable[[Model, int], bool | None]
 """A callback receiving a model and the horizon it was found at."""
+
+StopCriterion: TypeAlias = Literal["SAT", "UNSAT", "UNKNOWN"]
+"""The solve result at which the incremental solving loop stops."""
 
 
 def _set_external(lib: Library, prg: Control, name: str, step: int, value: ExternalType) -> None:
@@ -52,7 +55,20 @@ def _bind_horizon(on_model: ModelCallback, horizon: int) -> Callable[[Model], bo
     return lambda model: on_model(model, horizon)
 
 
-def _stop(ret: SolveResult, istop: str) -> bool:
+def _in_scope(root_name: str, step: int) -> bool:
+    """
+    Check whether a program part with the given root applies to the given step.
+    """
+    match root_name:
+        case "initial":
+            return step == 0
+        case "dynamic":
+            return step > 0
+        case _:
+            return step >= 0
+
+
+def _stop(ret: SolveResult, istop: StopCriterion) -> bool:
     """
     Check whether the stop criterion is met by the given solve result.
     """
@@ -61,7 +77,7 @@ def _stop(ret: SolveResult, istop: str) -> bool:
             return ret.satisfiable
         case "UNSAT":
             return ret.unsatisfiable
-        case _:
+        case "UNKNOWN":
             return ret.unknown
 
 
@@ -73,7 +89,7 @@ def imain(
     on_model: ModelCallback | None = None,
     imin: int = 0,
     imax: int | None = None,
-    istop: str = "SAT",
+    istop: StopCriterion = "SAT",
 ) -> None:
     """
     Run the incremental solving loop on a transformed program.
@@ -110,11 +126,7 @@ def imain(
         parts = []
         for root_name, part_name, rng in program_parts:
             for i in rng:
-                if (
-                    (step - i >= 0 and root_name == "always")
-                    or (step - i > 0 and root_name == "dynamic")
-                    or (step - i == 0 and root_name == "initial")
-                ):
+                if _in_scope(root_name, step - i):
                     parts.append((part_name, [Number(lib, step - i), Number(lib, step)]))
         if step > 0:
             _set_external(lib, prg, "__final", step - 1, ExternalType.Release)
@@ -149,7 +161,7 @@ class TelApp(App):
         self._lib = lib
         self._imin = 0
         self._imax: int | None = None
-        self._istop = "SAT"
+        self._istop: StopCriterion = "SAT"
 
     def _parse_imin(self, value: str) -> None:
         self._imin = int(value)
@@ -162,9 +174,10 @@ class TelApp(App):
             raise ValueError("tmax must be non-negative")
 
     def _parse_istop(self, value: str) -> None:
-        self._istop = value.upper()
-        if self._istop not in ("SAT", "UNSAT", "UNKNOWN"):
+        istop = value.upper()
+        if istop not in ("SAT", "UNSAT", "UNKNOWN"):
             raise ValueError("tstop must be one of sat, unsat, or unknown")
+        self._istop = istop
 
     def register_options(self, options: AppOptions) -> None:
         """

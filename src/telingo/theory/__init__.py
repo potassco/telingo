@@ -26,10 +26,10 @@ class Theory:
         Initialize an empty theory storing symbols in the given library.
         """
         self._lib = lib
-        # map from unique representations to formulas
-        self._formulas: dict[Hashable, Representable] = {}
+        # map from types and unique representations to formulas
+        self._formulas: dict[tuple[type, Hashable], Representable] = {}
         # keys of the formulas in the todo list (to avoid duplicates)
-        self._todo_keys: set[tuple[int, Hashable]] = set()
+        self._todo_keys: set[tuple[int, type, Hashable]] = set()
         # formulas to translate with their steps
         self._todo: list[tuple[int, Formula]] = []
         self._false_literal: int | None = None
@@ -41,13 +41,13 @@ class Theory:
         Returns:
             An equivalent formula added before or the formula itself.
         """
-        return cast(RepresentableT, self._formulas.setdefault(formula._rep, formula))
+        return cast(RepresentableT, self._formulas.setdefault((type(formula), formula._rep), formula))
 
     def add_todo(self, formula: Formula, step: int) -> None:
         """
         Add the given formula to be translated at the given step.
         """
-        key = (step, formula._rep)
+        key = (step, type(formula), formula._rep)
         if key not in self._todo_keys:
             self._todo_keys.add(key)
             self._todo.append((step, formula))

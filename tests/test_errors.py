@@ -18,8 +18,9 @@ from clingo.control import Control
 from clingo.core import Library, Location, Position
 from clingo.symbol import Function, Number
 
+from telingo import imain
 from telingo.theory import head as hd
-from telingo.transformers import THEORY
+from telingo.transformers import THEORY, transform
 from telingo.transformers import head as th
 from telingo.transformers import program as pt
 from telingo.transformers import term as tt
@@ -102,6 +103,17 @@ class TestBody(unittest.TestCase):
             solve("&tel { (>: (>* &final)) | r }. #program final. p.", imin=3), [["p(0)"], ["p(1)"], ["p(2)", "r(0)"]]
         )
 
+    def test_deep_past(self):
+        # past formulas first needed at a late step must not recurse deeply
+        lib = Library()
+        ctl = Control(lib)
+        prg = Program(lib)
+        sigs, parts = transform(lib, ["#program always. {p}. #program initial. :- not &tel{ 1200 > (<* p) }."], prg.add)
+        ctl.join(prg)
+        horizons = []
+        imain(lib, ctl, sigs, parts, lambda _, horizon: horizons.append(horizon), imin=1201)
+        self.assertEqual(horizons[-1], 1200)
+
     def test_future_without_atoms(self):
         self.assertEqual(solve("p' :- q."), [[]])
 
@@ -145,7 +157,7 @@ class TestTransformerErrors(unittest.TestCase):
 
     def test_term_ast(self):
         def transform(term):
-            return str(tt.TermTransformer(LIB, set())(term, False, False, False, [0]))
+            return str(tt.TermTransformer(LIB, set())(term, False, False, False))
 
         p = TermFunction(LIB, LOC, "p", [ArgumentTuple(LIB, [])])
         self.assertEqual(transform(TermSymbolic(LIB, LOC, Function(LIB, "p", [], False))), "-p(__t)")
