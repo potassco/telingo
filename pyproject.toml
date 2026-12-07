@@ -54,8 +54,6 @@ local_scheme = "no-local-version"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
-python_files = ["test_*.py"]
-python_functions = ["test_*"]
 
 [tool.coverage.run]
 source = ["telingo", "tests"]
@@ -65,12 +63,10 @@ patch = ["subprocess"]
 [tool.coverage.report]
 show_missing = true
 fail_under = 100
-exclude_lines = [
-    "raise NotImplementedError",
-    "nocoverage",
+exclude_also = [
     "if TYPE_CHECKING:",
-    "assert",
-    "\\.\\.\\.",
+    "raise NotImplementedError",
+    "^\\s*\\.\\.\\.$",
 ]
 
 [tool.ruff]

@@ -29,7 +29,7 @@ __all__ = ["ModelCallback", "StopCriterion", "TelApp", "imain", "transform"]
 
 try:
     __version__ = version("telingo")
-except PackageNotFoundError:  # nocoverage
+except PackageNotFoundError:  # pragma: no cover
     __version__ = "0.0.0"
 
 ModelCallback: TypeAlias = Callable[[Model, int], bool | None]
