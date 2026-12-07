@@ -2,6 +2,11 @@ name: deploy to pypi
 
 on:
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish on TestPyPI (default: derived from git)"
+        required: false
+        default: ""
   push:
     tags:
       - "v[0-9]+.[0-9]+.[0-9]+"
@@ -30,6 +35,8 @@ jobs:
         run: python3 -m pip install build
 
       - name: build package
+        env:
+          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ inputs.version }}
         run: python3 -m build --sdist --wheel --outdir dist/
 
       - name: upload package
