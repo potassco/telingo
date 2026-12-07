@@ -8,11 +8,11 @@ states. As such, any *clingo* program is a valid *telingo* program, and all
 
 ## Installation
 
-*telingo* requires Python 3.11 or later and *clingo* 6. Both are currently
-pre-releases available on [TestPyPI](https://test.pypi.org/project/telingo/):
+*telingo* requires Python 3.11 or later and *clingo* 6. Both are currently only
+available on [TestPyPI](https://test.pypi.org/project/telingo/):
 
 ```bash
-pip install --pre --extra-index-url https://test.pypi.org/simple/ telingo
+pip install --extra-index-url https://test.pypi.org/simple/ telingo
 ```
 
 The version on PyPI is still *telingo* 2 for *clingo* 5.
