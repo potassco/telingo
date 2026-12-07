@@ -1,8 +1,5 @@
-import os
 import subprocess
 import sys
-import tempfile
-import unittest
 
 import telingo
 
@@ -26,52 +23,49 @@ def run(prg, *args, files=()):
     return proc.returncode, proc.stdout + proc.stderr
 
 
-class TestApp(unittest.TestCase):
+class TestApp:
     def test_states(self):
         code, out = run("p. q'. #program always. r. #program dynamic. s :- 'p.")
-        self.assertEqual(code, SAT)
-        self.assertEqual(out.splitlines(), [" State 0:", "  p", "  r", " State 1:", "  q", "  r", "  s", "SATISFIABLE"])
-        self.assertNotIn("__", out)
+        assert code == SAT
+        assert out.splitlines() == [" State 0:", "  p", "  r", " State 1:", "  q", "  r", "  s", "SATISFIABLE"]
+        assert "__" not in out
 
     def test_empty_intermediate_state(self):
         code, out = run("p. #program dynamic. q :- ''p. #program final. :- not q.")
-        self.assertEqual(code, SAT)
-        self.assertEqual(out.splitlines(), [" State 0:", "  p", " State 1:", " State 2:", "  q", "SATISFIABLE"])
+        assert code == SAT
+        assert out.splitlines() == [" State 0:", "  p", " State 1:", " State 2:", "  q", "SATISFIABLE"]
 
-    def test_files(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            a, b = os.path.join(tmp, "a.lp"), os.path.join(tmp, "b.lp")
-            with open(a, "w", encoding="utf-8") as f:
-                f.write("p(X) :- d(X).\n")
-            with open(b, "w", encoding="utf-8") as f:
-                f.write("d(1).\n")
-            code, out = run("", files=(a, b))
-            self.assertEqual(code, SAT)
-            self.assertIn("  d(1)\n  p(1)", out)
-            code, out = run("d(2).", files=(a, "-"))
-            self.assertEqual(code, SAT)
-            self.assertIn("  d(2)\n  p(2)", out)
+    def test_files(self, tmp_path):
+        a, b = tmp_path / "a.lp", tmp_path / "b.lp"
+        a.write_text("p(X) :- d(X).\n", "utf-8")
+        b.write_text("d(1).\n", "utf-8")
+        code, out = run("", files=(a, b))
+        assert code == SAT
+        assert "  d(1)\n  p(1)" in out
+        code, out = run("d(2).", files=(a, "-"))
+        assert code == SAT
+        assert "  d(2)\n  p(2)" in out
 
     def test_options(self):
-        self.assertEqual(run("#program always. :- &final.", "--tmax=3")[0], UNSAT)
+        assert run("#program always. :- &final.", "--tmax=3")[0] == UNSAT
         code, out = run("p.", "--tmin=3", "0")
-        self.assertEqual(code, EXHAUSTED)
-        self.assertEqual(out.count("SATISFIABLE"), 1)
+        assert code == EXHAUSTED
+        assert out.count("SATISFIABLE") == 1
         # the last solve call determines the exit code
         code, out = run("#program dynamic. :- 'p. #program initial. p.", "--tstop=unsat", "--tmax=5", "0")
-        self.assertEqual(code, UNSAT)
-        self.assertEqual(out.count("State 0"), 1)
+        assert code == UNSAT
+        assert out.count("State 0") == 1
         for opt in ("--tmin=-1", "--tmin=x", "--tmax=-1", "--tstop=foo"):
             code, out = run("p.", opt)
-            self.assertEqual(code, ERROR, opt)
-            self.assertIn("invalid value", out)
+            assert code == ERROR, opt
+            assert "invalid value" in out
 
     def test_version(self):
         code, out = run("", "--version")
-        self.assertEqual(code, 0)
-        self.assertIn(f"telingo version {telingo.__version__}", out)
+        assert code == 0
+        assert f"telingo version {telingo.__version__}" in out
 
     def test_error(self):
         code, out = run("p :- p'.")
-        self.assertNotIn(code, (SAT, UNSAT, EXHAUSTED))
-        self.assertIn("future atoms not supported", out)
+        assert code not in (SAT, UNSAT, EXHAUSTED)
+        assert "future atoms not supported" in out

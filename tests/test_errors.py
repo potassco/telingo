@@ -2,8 +2,7 @@
 Tests for error reporting and rarely used code paths.
 """
 
-import unittest
-
+import pytest
 from clingo.ast import Program, parse_string
 from clingo.ast.statements import StatementRule
 from clingo.ast.terms import (
@@ -47,9 +46,10 @@ def translate_head(s: str) -> list[str]:
     return [str(hd.translate_formula(lib, x, lambda y: y)) for x in ctl.base.theory]
 
 
-class TestBodyErrors(unittest.TestCase):
+class TestBodyErrors:
     def assert_error(self, msg: str, prg: str) -> None:
-        self.assertRaisesRegex(RuntimeError, msg, solve, f"#program initial. :- not {prg}.")
+        with pytest.raises(RuntimeError, match=msg):
+            solve(f"#program initial. :- not {prg}.")
 
     def test_tel(self):
         self.assert_error("invalid atom", "&tel { -(p,q) }")
@@ -73,35 +73,37 @@ class TestBodyErrors(unittest.TestCase):
         self.assert_error("invalid dynamic formula", "&del { ?p }")
         self.assert_error("invalid dynamic formula", "&del { 1 }")
         self.assert_error("invalid dynamic formula", "&del { (p,q) }")
-        self.assertEqual(solve("#program initial. :- not &del { p(1) }. p(1)."), [["p(1,0)"]])
+        assert solve("#program initial. :- not &del { p(1) }. p(1).") == [["p(1,0)"]]
 
 
-class TestBody(unittest.TestCase):
+class TestBody:
     def test_path_atom(self):
         # atoms with arguments are treated like atoms without
-        self.assertEqual(solve("#program initial. :- not &del{ p(1) .>? r }. p(1). r."), [])
-        self.assertEqual(solve("#program initial. :- not &del{ p(1) .>? r }. p(1). r'."), [["r(1)", "p(1,0)"]])
-        self.assertEqual(solve("#program initial. :- not &del{ ?p(1) .>? r }. p(1). r."), [["r(0)", "p(1,0)"]])
+        assert solve("#program initial. :- not &del{ p(1) .>? r }. p(1). r.") == []
+        assert solve("#program initial. :- not &del{ p(1) .>? r }. p(1). r'.") == [["r(1)", "p(1,0)"]]
+        assert solve("#program initial. :- not &del{ ?p(1) .>? r }. p(1). r.") == [["r(0)", "p(1,0)"]]
 
     def test_check_constant(self):
-        self.assertEqual(solve("#program initial. :- not &del{ ?(&true) .>* r }."), [])
-        self.assertEqual(solve("#program initial. :- not &del{ ?(&false) .>* r }."), [[]])
+        assert solve("#program initial. :- not &del{ ?(&true) .>* r }.") == []
+        assert solve("#program initial. :- not &del{ ?(&false) .>* r }.") == [[]]
 
     def test_path_false(self):
         # there are no paths along &false
-        self.assertEqual(solve("#program initial. :- not &del{ &false .>* r }."), [[]])
-        self.assertEqual(solve("#program initial. :- not &del{ &false .>? r }."), [])
+        assert solve("#program initial. :- not &del{ &false .>* r }.") == [[]]
+        assert solve("#program initial. :- not &del{ &false .>? r }.") == []
 
     def test_previous_next(self):
         # the inner next operator is translated within the horizon
-        self.assertEqual(solve("{p}. #program initial. :- not &tel { > < > p }."), [["p(0)", "p(1)"], ["p(1)"]])
+        assert solve("{p}. #program initial. :- not &tel { > < > p }.") == [["p(0)", "p(1)"], ["p(1)"]]
 
     def test_head_release(self):
         # release formulas nested in head formulas are translated as release
         # formulas when moved into rule bodies
-        self.assertEqual(
-            solve("&tel { (>: (>* &final)) | r }. #program final. p.", imin=3), [["p(0)"], ["p(1)"], ["p(2)", "r(0)"]]
-        )
+        assert solve("&tel { (>: (>* &final)) | r }. #program final. p.", imin=3) == [
+            ["p(0)"],
+            ["p(1)"],
+            ["p(2)", "r(0)"],
+        ]
 
     def test_deep_past(self):
         # past formulas first needed at a late step must not recurse deeply
@@ -112,17 +114,17 @@ class TestBody(unittest.TestCase):
         ctl.join(prg)
         horizons = []
         imain(lib, ctl, sigs, parts, lambda _, horizon: horizons.append(horizon), imin=1201)
-        self.assertEqual(horizons[-1], 1200)
+        assert horizons[-1] == 1200
 
     def test_future_without_atoms(self):
-        self.assertEqual(solve("p' :- q."), [[]])
+        assert solve("p' :- q.") == [[]]
 
     def test_foreign_theory(self):
         # theory atoms of other theories are ignored
-        self.assertEqual(solve("#theory t { x { }; &a/0 : x, body }. q :- &a{}."), [[], ["q(0)"]])
+        assert solve("#theory t { x { }; &a/0 : x, body }. q :- &a{}.") == [[], ["q(0)"]]
 
 
-class TestHeadErrors(unittest.TestCase):
+class TestHeadErrors:
     def test_transformer(self):
         for prg in (
             "&tel { -(a,b) }.",
@@ -132,7 +134,8 @@ class TestHeadErrors(unittest.TestCase):
             "&tel { a : b }.",
             "&tel { (a,b) }.",
         ):
-            self.assertRaisesRegex(RuntimeError, "invalid temporal formula in rule head", solve, prg)
+            with pytest.raises(RuntimeError, match="invalid temporal formula in rule head"):
+                solve(prg)
 
     def test_theory(self):
         # head formulas are validated by the program transformer, the theory
@@ -147,36 +150,42 @@ class TestHeadErrors(unittest.TestCase):
             ("invalid temporal formula", "{b}. &__tel_head(0) { a : b }."),
             ("invalid temporal formula", "&__tel_head(0) { a, b }."),
         ):
-            self.assertRaisesRegex(RuntimeError, msg, translate_head, prg)
-        self.assertEqual(translate_head("&__tel_head(0) { a; b }."), ["(a|b)@0"])
+            with pytest.raises(RuntimeError, match=msg):
+                translate_head(prg)
+        assert translate_head("&__tel_head(0) { a; b }.") == ["(a|b)@0"]
 
 
-class TestTransformerErrors(unittest.TestCase):
+class TestTransformerErrors:
     def test_term(self):
-        self.assertRaisesRegex(RuntimeError, "finally operator cannot be used with primes", transform_term, "p_'")
+        with pytest.raises(RuntimeError, match="finally operator cannot be used with primes"):
+            transform_term("p_'")
 
     def test_term_ast(self):
         def transform(term):
             return str(tt.TermTransformer(LIB, set())(term, False, False, False))
 
         p = TermFunction(LIB, LOC, "p", [ArgumentTuple(LIB, [])])
-        self.assertEqual(transform(TermSymbolic(LIB, LOC, Function(LIB, "p", [], False))), "-p(__t)")
-        self.assertRaisesRegex(RuntimeError, "invalid atom", transform, TermSymbolic(LIB, LOC, Number(LIB, 1)))
-        self.assertRaisesRegex(RuntimeError, "invalid atom", transform, TermVariable(LIB, LOC, "X"))
+        assert transform(TermSymbolic(LIB, LOC, Function(LIB, "p", [], False))) == "-p(__t)"
+        with pytest.raises(RuntimeError, match="invalid atom"):
+            transform(TermSymbolic(LIB, LOC, Number(LIB, 1)))
+        with pytest.raises(RuntimeError, match="invalid atom"):
+            transform(TermVariable(LIB, LOC, "X"))
         neg = TermUnaryOperation(LIB, LOC, UnaryOperator.Negation, p)
-        self.assertRaisesRegex(RuntimeError, "invalid atom", transform, neg)
+        with pytest.raises(RuntimeError, match="invalid atom"):
+            transform(neg)
 
     def test_theory_name(self):
-        self.assertEqual(pt._theory_name(TermSymbolic(LIB, LOC, Function(LIB, "tel", []))), "tel")
-        self.assertIsNone(pt._theory_name(TermSymbolic(LIB, LOC, Function(LIB, "tel", [Number(LIB, 1)]))))
-        self.assertIsNone(pt._theory_name(TermSymbolic(LIB, LOC, Number(LIB, 1))))
+        assert pt._theory_name(TermSymbolic(LIB, LOC, Function(LIB, "tel", []))) == "tel"
+        assert pt._theory_name(TermSymbolic(LIB, LOC, Function(LIB, "tel", [Number(LIB, 1)]))) is None
+        assert pt._theory_name(TermSymbolic(LIB, LOC, Number(LIB, 1))) is None
         # theory atoms with arguments are not rewritten
         rules, _, _ = transform_program(":- &tel(1) { a }.")
-        self.assertEqual(rules, ["#program initial(__t,__u).", " :- &tel(1) { a }."])
+        assert rules == ["#program initial(__t,__u).", " :- &tel(1) { a }."]
 
     def test_head(self):
         for prg in ("&tel { p([a]) }.", "&tel { p(a & b) }.", "&tel { (a<>b) }."):
-            self.assertRaisesRegex(RuntimeError, "invalid", solve, prg)
+            with pytest.raises(RuntimeError, match="invalid"):
+                solve(prg)
 
 
 def head_term(s: str):
@@ -193,62 +202,69 @@ def head_term(s: str):
     return ret[0]
 
 
-class TestHelpers(unittest.TestCase):
+class TestHelpers:
     def test_str_location(self):
         def loc(a, b):
             return Location(Position(LIB, *a), Position(LIB, *b))
 
-        self.assertEqual(tf.str_location(loc(("a", 1, 2), ("a", 1, 2))), "a:1:2")
-        self.assertEqual(tf.str_location(loc(("a", 1, 2), ("a", 1, 3))), "a:1:2-3")
-        self.assertEqual(tf.str_location(loc(("a", 1, 2), ("a", 2, 3))), "a:1:2-2:3")
-        self.assertEqual(tf.str_location(loc(("a", 1, 2), ("b", 2, 3))), "a:1:2-b:2:3")
+        assert tf.str_location(loc(("a", 1, 2), ("a", 1, 2))) == "a:1:2"
+        assert tf.str_location(loc(("a", 1, 2), ("a", 1, 3))) == "a:1:2-3"
+        assert tf.str_location(loc(("a", 1, 2), ("a", 2, 3))) == "a:1:2-2:3"
+        assert tf.str_location(loc(("a", 1, 2), ("b", 2, 3))) == "a:1:2-b:2:3"
 
     def test_transformer(self):
         p = TermSymbolic(LIB, LOC, Function(LIB, "p", []))
-        self.assertIs(tf.Transformer(LIB)(p), p)
+        assert tf.Transformer(LIB)(p) is p
 
     def test_interval(self):
-        self.assertEqual(repr(th.Interval(1, 2)), "(1,2)")
-        self.assertEqual(repr(th.IntervalSet([(1, 2)])), "IntervalSet([(1,2)])")
+        assert repr(th.Interval(1, 2)) == "(1,2)"
+        assert repr(th.IntervalSet([(1, 2)])) == "IntervalSet([(1,2)])"
 
     def test_theory_term_to_term(self):
         def convert(s):
             return str(th.theory_term_to_term(LIB, head_term(f"&tel {{ {s} }}.")))
 
-        self.assertEqual(convert("p(X,(a,b),-1,-a,1+2,a-b)"), "p(X,(a,b),-1,-a,3,a-b)")
-        self.assertRaisesRegex(RuntimeError, "invalid term", convert, "[a]")
-        self.assertRaisesRegex(RuntimeError, "invalid term", convert, "a & b")
-        self.assertRaises(TypeError, th.theory_term_to_term, LIB, 1)
+        assert convert("p(X,(a,b),-1,-a,1+2,a-b)") == "p(X,(a,b),-1,-a,3,a-b)"
+        with pytest.raises(RuntimeError, match="invalid term"):
+            convert("[a]")
+        with pytest.raises(RuntimeError, match="invalid term"):
+            convert("a & b")
+        with pytest.raises(TypeError):
+            th.theory_term_to_term(LIB, 1)  # ty: ignore[invalid-argument-type]
 
     def test_theory_term_to_atom(self):
         def convert(s):
             return str(th.theory_term_to_atom(LIB, head_term(f"&tel {{ {s} }}.")))
 
-        self.assertEqual(convert("-p(1)"), "-p(1,__t)")
-        self.assertRaisesRegex(RuntimeError, "invalid term", convert, "a & b")
-        self.assertRaisesRegex(RuntimeError, "invalid", convert, "1")
-        self.assertRaisesRegex(RuntimeError, "invalid", convert, "X")
+        assert convert("-p(1)") == "-p(1,__t)"
+        with pytest.raises(RuntimeError, match="invalid term"):
+            convert("a & b")
+        with pytest.raises(RuntimeError, match="invalid"):
+            convert("1")
+        with pytest.raises(RuntimeError, match="invalid"):
+            convert("X")
 
     def test_add_range(self):
         x = TermVariable(LIB, LOC, "X")
         add = th.TheoryAtomTransformer(LIB, [])._add_range
-        self.assertEqual(add(LOC, (1, 2), 0, 3), (1, 5))
-        self.assertEqual(add(LOC, (1, float("inf")), 1, 1), (2, float("inf")))
-        self.assertEqual(tuple(map(str, add(LOC, (1, 2), x, x))), ("X+1", "X+2"))
-        self.assertEqual(tuple(map(str, add(LOC, (x, 2), 1, x))), ("1+X", "X+2"))
+        assert add(LOC, (1, 2), 0, 3) == (1, 5)
+        assert add(LOC, (1, float("inf")), 1, 1) == (2, float("inf"))
+        assert tuple(map(str, add(LOC, (1, 2), x, x))) == ("X+1", "X+2")
+        assert tuple(map(str, add(LOC, (x, 2), 1, x))) == ("1+X", "X+2")
 
 
-class TestTheoryHead(unittest.TestCase):
+class TestTheoryHead:
     def test_shifted(self):
         # shifted formulas only occur after shifting
         shifted = hd.TelShift(1, hd.TelAtom(True, "a", []))
-        self.assertIs(hd.shift_formula(shifted, 1), shifted)
-        self.assertRaises(TypeError, hd.head_formula_to_body_formula, shifted, lambda x: x)
+        assert hd.shift_formula(shifted, 1) is shifted
+        with pytest.raises(TypeError):
+            hd.head_formula_to_body_formula(shifted, lambda x: x)
 
     def test_str(self):
         a = hd.TelAtom(True, "a", [])
-        self.assertEqual(str(hd.TelClause([a], True)), "a")
-        self.assertEqual(str(hd.TelShift(0, a)), "(~(~a))")
-        self.assertEqual(str(hd.TelShift(-1, a)), "(~(~(1<a)))")
-        self.assertEqual(str(hd.TelShift(1, a)), "(~(~(1>a)))")
-        self.assertEqual(repr(hd.HeadFormula(0, a, 1)), f"HeadFormula(0,{a!r})")
+        assert str(hd.TelClause([a], True)) == "a"
+        assert str(hd.TelShift(0, a)) == "(~(~a))"
+        assert str(hd.TelShift(-1, a)) == "(~(~(1<a)))"
+        assert str(hd.TelShift(1, a)) == "(~(~(1>a)))"
+        assert repr(hd.HeadFormula(0, a, 1)) == f"HeadFormula(0,{a!r})"

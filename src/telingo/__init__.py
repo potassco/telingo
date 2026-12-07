@@ -10,6 +10,7 @@ combines both into a clingo application.
 import sys
 from collections.abc import Callable, Iterable, Sequence
 from importlib.metadata import PackageNotFoundError, version
+from pathlib import Path
 from textwrap import dedent
 from typing import Literal, TypeAlias
 
@@ -123,11 +124,12 @@ def imain(
     program_parts = list(program_parts)
     step = 0
     while imax is None or step < imax:
-        parts = []
-        for root_name, part_name, rng in program_parts:
-            for i in rng:
-                if _in_scope(root_name, step - i):
-                    parts.append((part_name, [Number(lib, step - i), Number(lib, step)]))
+        parts = [
+            (part_name, [Number(lib, step - i), Number(lib, step)])
+            for root_name, part_name, rng in program_parts
+            for i in rng
+            if _in_scope(root_name, step - i)
+        ]
         if step > 0:
             _set_external(lib, prg, "__final", step - 1, ExternalType.Release)
         prg.ground(parts)
@@ -203,13 +205,7 @@ class TelApp(App):
         Transform the given files and run the incremental solving loop.
         """
         lib = self._lib
-        inputs = []
-        for path in files or ["-"]:
-            if path == "-":
-                inputs.append(sys.stdin.read())
-            else:
-                with open(path, encoding="utf-8") as handle:
-                    inputs.append(handle.read())
+        inputs = [sys.stdin.read() if path == "-" else Path(path).read_text("utf-8") for path in files or ["-"]]
 
         prg = Program(lib)
         future_sigs, program_parts = transform(lib, inputs, prg.add)
