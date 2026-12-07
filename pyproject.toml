@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=77"]
+requires = ["setuptools>=77", "setuptools-scm>=8"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -15,27 +15,58 @@ authors = [
     { name = "Francois Laferriere" },
 ]
 classifiers = [
+    "Intended Audience :: Science/Research",
     "Programming Language :: Python :: 3",
-    "Operating System :: OS Independent",
+    "Topic :: Scientific/Engineering :: Artificial Intelligence",
+]
+keywords = [
+    "answer set programming",
+    "ASP",
+    "temporal logic",
+    "dynamic logic",
+    "clingo",
+    "Potassco",
 ]
 dependencies = ["clingo>=6"]
 
-[project.optional-dependencies]
-test = ["pytest"]
-
 [project.urls]
-Homepage = "https://potassco.org/"
+Homepage = "https://potassco.org/telingo/"
+Documentation = "https://potassco.org/telingo/docs/"
 Repository = "https://github.com/potassco/telingo"
+Issues = "https://github.com/potassco/telingo/issues"
+
+[project.optional-dependencies]
+lint = ["ruff"]
+typecheck = ["ty", "pytest"]
+test = ["pytest", "pytest-cov", "coverage[toml]"]
+doc = ["zensical", "mkdocstrings-python>=2.0", "pygments-clingo"]
+dev = ["telingo[test,typecheck,lint]"]
 
 [project.scripts]
-telingo = "telingo:main"
+telingo = "telingo.__main__:main"
 
 [tool.setuptools.packages.find]
-include = ["telingo*"]
+where = ["src"]
 
-[tool.setuptools.dynamic]
-version = { attr = "telingo.__version__" }
+[tool.setuptools_scm]
+version_scheme = "python-simplified-semver"
+local_scheme = "no-local-version"
 
 [tool.pytest.ini_options]
-testpaths = ["telingo/tests"]
-python_files = ["*_test.py"]
+testpaths = ["tests"]
+python_files = ["test_*.py"]
+python_functions = ["test_*"]
+
+[tool.coverage.run]
+source = ["telingo", "tests"]
+omit = ["*/telingo/__main__.py"]
+
+[tool.coverage.report]
+show_missing = true
+fail_under = 90
+exclude_lines = [
+    "raise NotImplementedError",
+    "nocoverage",
+    "assert",
+    "\\.\\.\\.",
+]

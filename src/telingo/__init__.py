@@ -6,15 +6,16 @@ Classes:
 TelApp -- Main application class.
 
 Functions:
-imain -- Function to run the incremental solving loop.
-main  -- Main function starting an extended clingo application.
+imain     -- Function to run the incremental solving loop.
+transform -- Function to transform temporal programs.
 """
 
 import sys
 from collections.abc import Callable, Sequence
+from importlib.metadata import PackageNotFoundError, version
 from textwrap import dedent
 
-from clingo.app import App, AppOptions, clingo_main
+from clingo.app import App, AppOptions
 from clingo.ast import Program
 from clingo.backend import ExternalType
 from clingo.control import Control
@@ -25,9 +26,12 @@ from clingo.symbol import Function, Number
 from .theory import Theory
 from .transformers import transform
 
-__all__ = ["TelApp", "imain", "main", "transform"]
+__all__ = ["TelApp", "imain", "transform"]
 
-__version__ = "3.0.0"
+try:
+    __version__ = version("telingo")
+except PackageNotFoundError:  # nocoverage
+    __version__ = "0.0.0"
 
 
 def _set_external(lib: Library, prg: Control, name: str, step: int, value: ExternalType) -> None:
@@ -169,10 +173,3 @@ class TelApp(App):
 
         imain(lib, control, future_sigs, program_parts, None, self._imin, self._imax, self._istop)
 
-
-def main() -> None:
-    """
-    Run the telingo application.
-    """
-    lib = Library()
-    sys.exit(int(clingo_main(lib, sys.argv[1:], TelApp(lib))))
