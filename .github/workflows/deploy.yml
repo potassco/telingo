@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: "Version to publish on TestPyPI (default: derived from git)"
+        description: "Version to publish on TestPyPI (default: latest version in CHANGES.md with .post<run number>)"
         required: false
         default: ""
   push:
@@ -34,9 +34,23 @@ jobs:
       - name: install build dependencies
         run: python3 -m pip install build
 
-      - name: build package
+      - name: determine TestPyPI version
+        if: ${{ github.event_name == 'workflow_dispatch' }}
         env:
-          SETUPTOOLS_SCM_PRETEND_VERSION: ${{ inputs.version }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          if [ -z "$VERSION" ]; then
+            BASE="$(sed -n 's/^## telingo-\([0-9.]*\).*/\1/p' CHANGES.md | head -n 1)"
+            if [ -z "$BASE" ]; then
+              echo "::error::no version found in CHANGES.md"
+              exit 1
+            fi
+            VERSION="$BASE.post${{ github.run_number }}"
+          fi
+          echo "publishing version $VERSION"
+          echo "SETUPTOOLS_SCM_PRETEND_VERSION=$VERSION" >> "$GITHUB_ENV"
+
+      - name: build package
         run: python3 -m build --sdist --wheel --outdir dist/
 
       - name: upload package
