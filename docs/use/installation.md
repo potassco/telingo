@@ -13,11 +13,10 @@ icon: material/wrench
     [PyPI](https://pypi.org/project/telingo/) is *telingo* 2, which works with
     *clingo* 5 and is not covered by this documentation.
 
-Install the release candidate from TestPyPI, taking all other dependencies
-from PyPI:
+Install the release candidate using TestPyPI as an additional package index:
 
 ```console
-pip install --pre --index-url https://test.pypi.org/simple/ --extra-index-url https://pypi.org/simple/ telingo
+pip install --pre --extra-index-url https://test.pypi.org/simple/ telingo
 ```
 
 Once *telingo* 3 is released, it can be installed from PyPI:
