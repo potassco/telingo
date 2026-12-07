@@ -826,7 +826,7 @@ def create_path(lib, rep, add_formula, check):
     rep         -- Term to translate.
     add_formula -- Callback to add resulting formuals.
     """
-    if rep.type == TheoryTermType.Symbol:
+    if rep.type == TheoryTermType.Symbol or (rep.type == TheoryTermType.Function and rep.name not in g_all_operators):
         if check:
             return create_atom(lib, rep, add_formula, True)
         else:
@@ -860,17 +860,11 @@ def create_path(lib, rep, add_formula, check):
             if arg.type == TheoryTermType.Symbol:
                 if not check and arg.name == "true":
                     return add_formula(SkipPath())
-                if check and arg.name == "true" or arg.name == "false":
-                    return add_formula(BooleanConstant(arg.name == "true"))
-                else:
-                    raise RuntimeError(f"unknown identifier: {rep}")
-            else:
-                raise RuntimeError(f"invalid dynamic formula: {rep}")
-        # this case is probably impossible
-        else:
-            return create_atom(lib, rep, add_formula, True)
-    else:
-        raise RuntimeError(f"invalid dynamic formula: {rep}")
+                if arg.name == "true" or arg.name == "false":
+                    constant = add_formula(BooleanConstant(arg.name == "true"))
+                    return constant if check else add_formula(CheckPath(constant))
+                raise RuntimeError(f"unknown identifier: {rep}")
+    raise RuntimeError(f"invalid dynamic formula: {rep}")
 
 
 def create_dynamic_formula(lib, rep, add_formula):

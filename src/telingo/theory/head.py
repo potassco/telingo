@@ -354,10 +354,10 @@ class HeadFormula(Formula):
     Class for temporal and Boolean formulas in rule heads.
     """
 
-    def __init__(self, timestep, formula):
+    def __init__(self, timestep, formula, literal):
         self.__formula = formula
         self.__timestep = timestep
-        self.__literals = []
+        self.__literal = literal
 
     @property
     def _rep(self):
@@ -391,19 +391,10 @@ class HeadFormula(Formula):
         shifted = shift_formula(self.__formula, step - self.__timestep)
         undfolded = unfold_formula(shifted)
 
-        if len(self.__literals) > 1:
-            body = ctx.backend.atom()
-            for x in self.__literals:
-                ctx.backend.rule([body], [x])
-            self.__literals = [body]
-
         for clause in undfolded:
-            translate_clause(clause, ctx, step, self.__literals[0])
+            translate_clause(clause, ctx, step, self.__literal)
 
         ctx.add_todo(self, step + 1)
-
-    def add_literal(self, literal):
-        self.__literals.append(literal)
 
     def __str__(self):
         return f"{self.__formula}@{self.__timestep}"
@@ -422,6 +413,5 @@ def translate_formula(lib, atom, add_formula):
         if x.condition or len(x.tuple) != 1:
             raise RuntimeError(f"invalid temporal formula: {atom}")
         clause.append(create_formula(lib, x.tuple[0], add_formula))
-    formula = HeadFormula(atom.name.arguments[0].number, clause[0] if len(clause) == 1 else TelClause(clause, False))
-    formula.add_literal(atom.literal)
-    return formula
+    formula = clause[0] if len(clause) == 1 else TelClause(clause, False)
+    return HeadFormula(atom.name.arguments[0].number, formula, atom.literal)

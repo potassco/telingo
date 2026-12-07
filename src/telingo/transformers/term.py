@@ -138,11 +138,14 @@ class TermTransformer(Transformer):
         return n, params
 
     @singledispatchmethod
-    def visit(self, node: Any, *args: Any) -> Any:
+    def visit(self, node: Any, *_args: Any) -> Any:
         """
         Add a time parameter to the atom represented by the given term.
+
+        Terms other than functions and their classical negation do not
+        represent atoms.
         """
-        return self.fallback(node, *args)
+        raise RuntimeError(f"invalid atom: {str_location(node.location)}")
 
     @visit.register
     def _(self, term: TermUnaryOperation, *args: Any) -> Term:

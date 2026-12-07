@@ -122,11 +122,8 @@ def imain(
         thy.translate(step, prg)
         _set_external(lib, prg, "__final", step, ExternalType.True_)
         assumptions = []
-        for name, arity, positive in future_sigs:
-            atoms = prg.base.get((name, arity, positive))
-            if atoms is None:
-                continue
-            for sym, atom in atoms.items():
+        for sig in future_sigs:
+            for sym, atom in prg.base.get(sig, {}).items():
                 if sym.arguments[-1].number > step:
                     assumptions.append(-atom.literal)
         callback = None if on_model is None else _bind_horizon(on_model, step)
@@ -160,12 +157,9 @@ class TelApp(App):
             raise ValueError("tmin must be non-negative")
 
     def _parse_imax(self, value: str) -> None:
-        if value:
-            self._imax = int(value)
-            if self._imax < 0:
-                raise ValueError("tmax must be non-negative")
-        else:
-            self._imax = None
+        self._imax = int(value)
+        if self._imax < 0:
+            raise ValueError("tmax must be non-negative")
 
     def _parse_istop(self, value: str) -> None:
         self._istop = value.upper()

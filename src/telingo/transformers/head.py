@@ -334,7 +334,7 @@ class TheoryTermToTermTransformer:
         """
         Transform the given theory term into a term.
         """
-        raise RuntimeError(f"invalid term: {str_location(x.location)}")
+        raise TypeError(f"unexpected theory term: {x!r}")
 
     @__call__.register
     def _(self, x: TheoryTermSymbolic) -> Term:

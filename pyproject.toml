@@ -60,10 +60,11 @@ python_functions = ["test_*"]
 [tool.coverage.run]
 source = ["telingo", "tests"]
 omit = ["*/telingo/__main__.py"]
+patch = ["subprocess"]
 
 [tool.coverage.report]
 show_missing = true
-fail_under = 90
+fail_under = 100
 exclude_lines = [
     "raise NotImplementedError",
     "nocoverage",
