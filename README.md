@@ -18,25 +18,23 @@ pip install telingo
 
 ```bash
 telingo --help
-telingo examples/simple/encoding.lp examples/simple/instance.lp
+telingo examples/river-crossing/encoding.lp
 ```
 
-The following program executes one of the actions `shoot`, `load`, or `wait` in
-each state. Atoms prefixed with a prime refer to the previous state:
+The example solves the classic river crossing puzzle where a farmer has to
+bring a fox, a goose, and a bag of beans across a river without anything being
+eaten. Its transitions are described in the `dynamic` part, where atoms
+prefixed with a prime refer to the previous state:
 
 ```
 #program dynamic.
-shoot | load | wait.
+% Choose moving at most one item along with the farmer
+0 {move(X):item(X)} 1.
+move(farmer).
 
-loaded :- load.
-loaded :- 'loaded, not unloaded.
-unloaded :- shoot, 'loaded.
-unloaded :- 'unloaded, not loaded.
-
-:- load, 'loaded.
-
-#program initial.
-unloaded.
+% Effect and frame axioms
+at(X,B) :- 'at(X,A), move(X), route(A,B).
+at(X,A) :- 'at(X,A), not move(X).
 ```
 
 Please refer to the [documentation] for the temporal language, the command
