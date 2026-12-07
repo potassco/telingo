@@ -13,24 +13,24 @@ source:
 
 requirements:
   host:
-  - python >=3.5
+  - python >=3.11
   - pip
-  - clingo >=5.5.0
+  - setuptools >=77
   run:
-  - python >=3.5
-  - clingo >=5.5.0
+  - python >=3.11
+  - clingo >=6
 
 build:
   number: {{ build }}
   noarch: python
-  script: python setup.py install --single-version-externally-managed --record record.txt
+  script: python -m pip install . --no-deps --no-build-isolation -vv
   entry_points: ['telingo = telingo:main']
 
 
 about:
   home: https://potassco.org/
   license: MIT
-  summary: Library with auxilary functions to use along with clingo's python module.
+  summary: System to solve dynamic temporal logic programs.
   license_file: LICENSE.md
   doc_url: https://potassco.org/
   dev_url: https://github.com/potassco/{{ name }}

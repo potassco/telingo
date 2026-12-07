@@ -3,15 +3,15 @@ pip:
     pure: True
     version: |
         version = None
-        with open('setup.py') as fh:
+        with open('telingo/__init__.py') as fh:
             for line in fh:
-                m = match(r'''[ ]*version[ ]*=[ ]*['"]([0-9]+\.[0-9]+\.[0-9]+)(\.post[0-9]+)?['"]''', line)
+                m = match(r'''__version__[ ]*=[ ]*['"]([0-9]+\.[0-9]+\.[0-9]+)(\.post[0-9]+)?['"]''', line)
                 if m is not None:
                     version = m.group(1)
     build_depends_release: |
         python3 -m pip install --user clingo
     build_depends_dev: |
-        python3 -m pip install --user --extra-index-url https://test.pypi.org/simple/ clingo
+        python3 -m pip install --user --pre --extra-index-url https://test.pypi.org/simple/ clingo
 
 conda:
     package_name:
@@ -25,9 +25,9 @@ conda:
         - 'potassco'
     version: |
         version = None
-        with open('setup.py') as fh:
+        with open('telingo/__init__.py') as fh:
             for line in fh:
-                m = match(r'''[ ]*version[ ]*=[ ]*['"]([0-9]+\.[0-9]+\.[0-9]+)(\.post[0-9]+)?['"]''', line)
+                m = match(r'''__version__[ ]*=[ ]*['"]([0-9]+\.[0-9]+\.[0-9]+)(\.post[0-9]+)?['"]''', line)
                 if m is not None:
                     version = m.group(1)
         assert version is not None
@@ -36,81 +36,21 @@ conda:
       git_url: https://github.com/potassco/{{ name }}.git
       requirements:
         host:
-          - python >=3.5
+          - python >=3.11
           - pip
-          - clingo >=5.5.0
+          - setuptools >=77
         run:
-          - python >=3.5
-          - clingo >=5.5.0
+          - python >=3.11
+          - clingo >=6
       build:
         noarch: python
-        script: 'python setup.py install --single-version-externally-managed --record record.txt'
+        script: 'python -m pip install . --no-deps --no-build-isolation -vv'
         entry_points:
           - telingo = telingo:main
       about:
         home: https://potassco.org/
         license: MIT
-        summary: Library with auxilary functions to use along with clingo's python module.
+        summary: System to solve dynamic temporal logic programs.
         license_file: LICENSE.md
         doc_url: https://potassco.org/
         dev_url: https://github.com/potassco/{{ name }}
-
-ppa:
-    package_name:
-        'python3-telingo'
-    upstream_name:
-        'telingo'
-    initial_version:
-        '1.0.0'
-    initial_date:
-        'Sat, 21 Feb 2021 12:00:00 +0100'
-    contact_url:
-        'https://github.com/potassco/telingo/issues'
-    source_url:
-        'https://github.com/potassco/telingo'
-    version:
-        $(sed -n "/version[ ]*=/s/.*['\"]\([0-9]\+\.[0-9]\+\.[0-9]\+.*\)['\"].*/\1/p" ../../setup.py)
-    build_depends:
-        - 'dh-python'
-        - 'python3-all'
-    create_depends:
-        - 'python3-clingo'
-    sync_patterns:
-        - 'telingo'
-        - 'setup.py'
-        - 'README.md'
-        - 'LICENSE.md'
-    distributions:
-        noble:
-            source:
-                Build-Depends: 'debhelper-compat (= 13), dh-python, python3-all, python3-setuptools, python3-clingo'
-        jammy:
-        focal:
-        bionic:
-            source:
-                Build-Depends: 'debhelper-compat (= 11), dh-python, python3-all, python3-setuptools, python3-clingo'
-    source:
-        Source: 'python3-telingo'
-        Section: 'devel'
-        Priority: 'optional'
-        Maintainer: 'Roland Kaminski <kaminski@cs.uni-potsdam.de>'
-        Build-Depends: 'debhelper-compat (= 12), dh-python, python3-all, python3-setuptools, python3-clingo'
-        Standards-Version: '4.4.1'
-        Homepage: 'https://potassco.org/'
-        Vcs-Browser: 'https://github.com/potassco/telingo'
-        Vcs-Git: 'https://github.com/potassco/telingo.git'
-    packages:
-        python3-telingo:
-            Architecture: 'any'
-            Depends: '${shlibs:Depends}, ${misc:Depends}, ${python3:Depends}'
-            Description: 'Support library for the clingo package.'
-    files:
-        docs: |
-            README.md
-        py3dist-overrides: |
-            clingo python3-clingo
-        rules: |
-            #!/usr/bin/make -f
-            
-            %:
-            	dh $@ --with python3 --buildsystem=pybuild

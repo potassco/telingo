@@ -3,11 +3,50 @@ This module exports functions to translate (ground) theory atoms occuring in
 rule bodies to rules via clingo's backend.
 """
 
-import clingo as _clingo
-from telingo.util import getattr_
+from clingo.backend import ExternalType
+from clingo.base import TheoryTermType
+from clingo.symbol import Function, Number
 
-from .formula import *
-from .path import *
+from .formula import (
+    Formula,
+    create_shift,
+    create_symbol,
+    g_all_operators,
+    g_binary_operators,
+    g_del_operators,
+    g_path_binary_operators,
+    g_path_unary_operators,
+    g_tel_operators,
+    g_unary_operators,
+    make_disjunction,
+    make_equal,
+)
+from .path import CheckPath, ChoicePath, KleeneStarPath, SequencePath, SkipPath
+
+__all__ = [
+    "Atom",
+    "BodyFormula",
+    "BooleanConstant",
+    "BooleanFormula",
+    "BoxFormula",
+    "create_atom",
+    "create_dynamic_formula",
+    "create_formula",
+    "create_path",
+    "DelFormula",
+    "DiamondFormula",
+    "Initially",
+    "Negation",
+    "Next",
+    "NumericLiteral",
+    "Previous",
+    "StepData",
+    "TelFormula",
+    "TelFormulaN",
+    "TelFormulaP",
+    "translate_conjunction",
+    "translate_elements",
+]
 
 # Base for Body Formulas {{{1
 
@@ -48,8 +87,8 @@ class StepData:
             self.literal = min(self.literals)
             self.literals.remove(self.literal)
         else:
-            self.literal = backend.add_atom()
-            backend.add_rule([self.literal], [], True)
+            self.literal = backend.atom()
+            backend.rule([self.literal], [], True)
         return self.literal
 
 
@@ -158,8 +197,8 @@ class Atom(BodyFormula):
         """
         if data.literal is None:
             assert(step in range(0, ctx.horizon + 1))
-            sym = _clingo.Function(self.__name, self.__arguments + [_clingo.Number(step)], self.__positive)
-            sym_atom = ctx.symbols[sym]
+            sym = Function(ctx.lib, self.__name, [*self.__arguments, Number(ctx.lib, step)], self.__positive)
+            sym_atom = ctx.symbols.get(sym)
             data.literal = sym_atom.literal if sym_atom is not None else ctx.false_literal
 
 class NumericLiteral(BodyFormula):
@@ -316,10 +355,10 @@ class BooleanFormula(BodyFormula):
                     lhs = -lhs
                 make_disjunction(ctx.backend, lit, lhs, rhs)
             elif self.__operator == "<>":
-                ctx.backend.add_rule([], [-lit,  rhs,  lhs])
-                ctx.backend.add_rule([], [-lit, -rhs, -lhs])
-                ctx.backend.add_rule([], [ lit,  rhs, -lhs])
-                ctx.backend.add_rule([], [ lit, -rhs,  lhs])
+                ctx.backend.rule([], [-lit,  rhs,  lhs])
+                ctx.backend.rule([], [-lit, -rhs, -lhs])
+                ctx.backend.rule([], [ lit,  rhs, -lhs])
+                ctx.backend.rule([], [ lit, -rhs,  lhs])
 
 # Temporal Formulas {{{1
 
@@ -457,10 +496,8 @@ class Next(BodyFormula):
                 data.literal = self.__arg.translate(ctx, step + self.__n)
                 data.done = True
             else:
-                data.literal = ctx.backend.add_atom()
-                true = getattr_(_clingo.TruthValue, "_True", "True_", "True")
-                false = getattr_(_clingo.TruthValue, "_False", "False_", "False")
-                ctx.backend.add_external(data.literal, true if self.__weak else false)
+                data.literal = ctx.backend.atom()
+                ctx.backend.external(data.literal, ExternalType.True_ if self.__weak else ExternalType.False_)
                 ctx.add_todo(self, step)
                 data.done = False
         elif not data.done:
@@ -468,7 +505,7 @@ class Next(BodyFormula):
             if step + self.__n <= ctx.horizon:
                 arg = self.__arg.translate(ctx, step + self.__n)
                 make_equal(ctx.backend, data.literal, arg)
-                ctx.backend.add_external(data.literal, _clingo.TruthValue.Free)
+                ctx.backend.external(data.literal, ExternalType.Free)
                 data.done = True
             else:
                 ctx.add_todo(self, step)
@@ -528,13 +565,13 @@ class TelFormula(BodyFormula):
             lit, rhs, pre = -lit, -rhs, -pre
             if lhs is not None:
                 lhs = -lhs
-        ctx.backend.add_rule([], [-lit, rhs])
-        ctx.backend.add_rule([], [-rhs, -pre, lit])
+        ctx.backend.rule([], [-lit, rhs])
+        ctx.backend.rule([], [-rhs, -pre, lit])
         if lhs is not None:
-            ctx.backend.add_rule([], [-lit,  lhs, pre])
-            ctx.backend.add_rule([], [-rhs, -lhs, lit])
+            ctx.backend.rule([], [-lit,  lhs, pre])
+            ctx.backend.rule([], [-rhs, -lhs, lit])
         else:
-            ctx.backend.add_rule([], [-lit, pre])
+            ctx.backend.rule([], [-lit, pre])
 
 
 class TelFormulaP(TelFormula):
@@ -722,7 +759,7 @@ class BoxFormula(DelFormula):
 
 # Theory of Formulas {{{1
 
-def create_atom(rep, add_formula, positive):
+def create_atom(lib, rep, add_formula, positive):
     """
     Returns the atom corresponding the given theory term.
 
@@ -733,16 +770,16 @@ def create_atom(rep, add_formula, positive):
     add_formula -- Callback to add resulting formulas.
     positive    -- Boolean indicating the classical sign.
     """
-    if rep.type == _clingo.TheoryTermType.Symbol:
+    if rep.type == TheoryTermType.Symbol:
         return add_formula(Atom(rep.name, [], positive))
-    elif rep.type == _clingo.TheoryTermType.Function:
+    elif rep.type == TheoryTermType.Function:
         if rep.name == "-" and len(rep.arguments) == 1:
-            return create_atom(rep.arguments[0], add_formula, not positive)
+            return create_atom(lib, rep.arguments[0], add_formula, not positive)
         elif rep.name not in g_all_operators:
-            return add_formula(Atom(rep.name, [create_symbol(arg) for arg in rep.arguments], positive))
+            return add_formula(Atom(rep.name, [create_symbol(lib, arg) for arg in rep.arguments], positive))
     raise RuntimeError("invalid atom: {}".format(rep))
 
-def create_path(rep, add_formula, check):
+def create_path(lib, rep, add_formula, check):
     """
     Returns the path formula corresponding the given path term.
 
@@ -752,18 +789,18 @@ def create_path(rep, add_formula, check):
     rep         -- Term to translate.
     add_formula -- Callback to add resulting formuals.
     """
-    if rep.type == _clingo.TheoryTermType.Symbol:
+    if rep.type == TheoryTermType.Symbol:
         if check:
-            return create_atom(rep, add_formula, True)
+            return create_atom(lib, rep, add_formula, True)
         else:
-            return add_formula(SequencePath(add_formula(CheckPath(create_atom(rep, add_formula, True))), add_formula(SkipPath())))
-    elif rep.type == _clingo.TheoryTermType.Function:
+            return add_formula(SequencePath(add_formula(CheckPath(create_atom(lib, rep, add_formula, True))), add_formula(SkipPath())))
+    elif rep.type == TheoryTermType.Function:
         args = rep.arguments
         if rep.name in g_path_binary_operators:
             if check:
                 raise RuntimeError("invalid dynamic formula: {}".format(rep))
-            lhs = create_path(args[0], add_formula, False)
-            rhs = create_path(args[1], add_formula, False)
+            lhs = create_path(lib, args[0], add_formula, False)
+            rhs = create_path(lib, args[1], add_formula, False)
             if rep.name == "+":
                 return add_formula(ChoicePath(lhs,rhs))
             else:
@@ -773,15 +810,15 @@ def create_path(rep, add_formula, check):
             if check:
                 raise RuntimeError("invalid dynamic formula: {}".format(rep))
             if rep.name == "?":
-                arg = create_path(args[0], add_formula, True)
+                arg = create_path(lib, args[0], add_formula, True)
                 return add_formula(CheckPath(arg))
             else:
                 assert(rep.name == "*")
-                arg = create_path(args[0], add_formula, False)
+                arg = create_path(lib, args[0], add_formula, False)
                 return add_formula(KleeneStarPath(arg))
         elif rep.name == "&":
             arg = rep.arguments[0]
-            if arg.type == _clingo.TheoryTermType.Symbol:
+            if arg.type == TheoryTermType.Symbol:
                 if not check and arg.name == "true":
                     return add_formula(SkipPath())
                 if check and arg.name == "true" or arg.name == "false":
@@ -792,11 +829,11 @@ def create_path(rep, add_formula, check):
                 raise RuntimeError("invalid dynamic formula: {}".format(rep))
         #this case is probably impossible 
         else:
-            return create_atom(rep, add_formula, True)
+            return create_atom(lib, rep, add_formula, True)
     else:
         raise RuntimeError("invalid dynamic formula: {}".format(rep))
 
-def create_dynamic_formula(rep, add_formula):
+def create_dynamic_formula(lib, rep, add_formula):
     """
     Returns the dynamic formula corresponding the given theory term.
 
@@ -806,13 +843,13 @@ def create_dynamic_formula(rep, add_formula):
     rep         -- Theory term to translate.
     add_formula -- Callback to add resulting formuals.
     """
-    if rep.type == _clingo.TheoryTermType.Symbol:
-        return create_atom(rep, add_formula, True)
-    elif rep.type == _clingo.TheoryTermType.Function:
+    if rep.type == TheoryTermType.Symbol:
+        return create_atom(lib, rep, add_formula, True)
+    elif rep.type == TheoryTermType.Function:
         args = rep.arguments
         if rep.name in g_del_operators:
-            lhs = create_path(args[0], add_formula, False)
-            rhs = create_dynamic_formula(args[1], add_formula)
+            lhs = create_path(lib, args[0], add_formula, False)
+            rhs = create_dynamic_formula(lib, args[1], add_formula)
             if rep.name == ".>*":
                 return add_formula(BoxFormula(lhs,rhs))
             else:
@@ -820,7 +857,7 @@ def create_dynamic_formula(rep, add_formula):
                 return add_formula(DiamondFormula(lhs, rhs))
         elif rep.name == "&":
             arg = rep.arguments[0]
-            if arg.type == _clingo.TheoryTermType.Symbol:
+            if arg.type == TheoryTermType.Symbol:
                 if arg.name == "true" or arg.name == "false":
                     return add_formula(BooleanConstant(arg.name == "true"))
                 elif arg.name == "final":
@@ -832,11 +869,11 @@ def create_dynamic_formula(rep, add_formula):
         elif rep.name in g_all_operators:
             raise RuntimeError("invalid dynamic formula: {}".format(rep))
         else:
-            return create_atom(rep, add_formula, True)
+            return create_atom(lib, rep, add_formula, True)
     else:
         raise RuntimeError("invalid dynamic formula: {}".format(rep))
 
-def create_formula(rep, add_formula):
+def create_formula(lib, rep, add_formula):
     """
     Returns the temporal formula corresponding the given theory term.
 
@@ -846,26 +883,26 @@ def create_formula(rep, add_formula):
     rep         -- Theory term to translate.
     add_formula -- Callback to add resulting formuals.
     """
-    if rep.type == _clingo.TheoryTermType.Symbol:
-        return create_atom(rep, add_formula, True)
-    elif rep.type == _clingo.TheoryTermType.Function:
+    if rep.type == TheoryTermType.Symbol:
+        return create_atom(lib, rep, add_formula, True)
+    elif rep.type == TheoryTermType.Function:
         args = rep.arguments
         if rep.name in g_binary_operators and len(args) == 2:
-            lhs = create_formula(args[0], add_formula)
-            rhs = create_formula(args[1], add_formula)
+            lhs = create_formula(lib, args[0], add_formula)
+            rhs = create_formula(lib, args[1], add_formula)
             return add_formula(BooleanFormula(rep.name, lhs, rhs))
         elif rep.name in g_unary_operators and len(args) == 1:
-            arg = create_formula(args[0], add_formula)
+            arg = create_formula(lib, args[0], add_formula)
             return add_formula(Negation(arg))
         elif rep.name in g_tel_operators:
-            rhs = create_formula(args[-1], add_formula)
+            rhs = create_formula(lib, args[-1], add_formula)
             if rep.name == "<" or rep.name == "<:":
-                lhs = 1 if len(args) == 1 else create_number(args[0])
+                lhs = 1 if len(args) == 1 else create_shift(args[0])
                 return rhs if lhs == 0 else add_formula(Previous(rhs, lhs, rep.name == "<:"))
             elif rep.name == ">" or rep.name == ">:":
-                lhs = 1 if len(args) == 1 else create_number(args[0])
+                lhs = 1 if len(args) == 1 else create_shift(args[0])
                 return rhs if lhs == 0 else add_formula(Next(rhs, lhs, rep.name == ">:"))
-            lhs = None if len(args) == 1 else create_formula(args[0], add_formula)
+            lhs = None if len(args) == 1 else create_formula(lib, args[0], add_formula)
             if rep.name == "<;" or rep.name == "<:;":
                 return add_formula(BooleanFormula("&", Previous(lhs, 1, rep.name == "<:;"), rhs))
             elif rep.name == "<*":
@@ -892,7 +929,7 @@ def create_formula(rep, add_formula):
                 return formula
         elif rep.name == "&":
             arg = rep.arguments[0]
-            if arg.type == _clingo.TheoryTermType.Symbol:
+            if arg.type == TheoryTermType.Symbol:
                 if arg.name == "initial" or arg.name == "final":
                     name = "__{}".format(arg.name)
                     return add_formula(Atom(name, [], True))
@@ -903,7 +940,7 @@ def create_formula(rep, add_formula):
             else:
                 raise RuntimeError("invalid temporal formula: {}".format(rep))
         else:
-            return create_atom(rep, add_formula, True)
+            return create_atom(lib, rep, add_formula, True)
     else:
         raise RuntimeError("invalid temporal formula: {}".format(rep))
 
@@ -926,12 +963,12 @@ def translate_conjunction(formulas, add_formula):
     return formula
 
 
-def translate_elements(elements, add_formula, dynamic):
+def translate_elements(lib, elements, add_formula, dynamic):
     """
     Translate the given conjunction of elements and return a formula.
 
     This translation is corresponds to the handling of conditional literals
-    in _clingo. The difference is that here only the classical case is
+    in clingo. The difference is that here only the classical case is
     supported.
 
     Arguments:
@@ -942,9 +979,9 @@ def translate_elements(elements, add_formula, dynamic):
 
     for element in elements:
         if dynamic:
-            formulas.append(create_dynamic_formula(element.terms[0], add_formula))
+            formulas.append(create_dynamic_formula(lib, element.tuple[0], add_formula))
         else:
-            formulas.append(create_formula(element.terms[0], add_formula))
+            formulas.append(create_formula(lib, element.tuple[0], add_formula))
         if len(element.condition) > 0:
             condition = translate_conjunction([add_formula(NumericLiteral(literal)) for literal in element.condition], add_formula)
             formulas[-1] = add_formula(BooleanFormula("->", condition, formulas[-1]))

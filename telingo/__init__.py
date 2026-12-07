@@ -6,22 +6,42 @@ Classes:
 TelApp -- Main application class.
 
 Functions:
-imain -- Function to run the incremetal solving loop.
+imain -- Function to run the incremental solving loop.
 main  -- Main function starting an extended clingo application.
 """
 
 import sys
+from collections.abc import Callable, Sequence
 from textwrap import dedent
 
-from clingo import ast
-from clingo.symbol import Function, Number, SymbolType
-from clingo.application import clingo_main, Application
+from clingo.app import App, AppOptions, clingo_main
+from clingo.ast import Program
+from clingo.backend import ExternalType
+from clingo.control import Control
+from clingo.core import Library
+from clingo.solve import Model
+from clingo.symbol import Function, Number
 
-from . import transformers as _tf
-from . import theory as _ty
+from .theory import Theory
+from .transformers import transform
+
+__all__ = ["TelApp", "imain", "main", "transform"]
+
+__version__ = "3.0.0"
 
 
-def imain(prg, future_sigs, program_parts, on_model, imin=0, imax=None, istop="SAT"):
+def _set_external(lib: Library, prg: Control, name: str, step: int, value: ExternalType) -> None:
+    """
+    Set the truth value of the external atom `name(step)`.
+    """
+    atom = prg.base.get(Function(lib, name, [Number(lib, step)]))
+    if atom is not None:
+        with prg.backend as backend:
+            backend.external(atom.literal, value)
+
+
+def imain(lib: Library, prg: Control, future_sigs, program_parts, on_model: Callable[[Model, int], object] | None = None,
+          imin: int = 0, imax: int | None = None, istop: str = "SAT") -> None:
     """
     Take a program object and runs the incremental main solving loop.
 
@@ -40,15 +60,17 @@ def imain(prg, future_sigs, program_parts, on_model, imin=0, imax=None, istop="S
     the horizon is greater than 0.
 
     Arguments:
+    lib           -- Library storing symbols.
     prg           -- Control object holding the program.
     future_sigs   -- Signatures of predicates whose future incarnations have to
                      be set to False.
     program_parts -- Program parts to ground.
+    on_model      -- Optional callback receiving models and the current horizon.
     imin          -- Minimum number of iterations.
     imax          -- Maximum number of iterations.
     istop         -- When to stop.
     """
-    thy = _ty.Theory()
+    thy = Theory(lib)
     step, ret = 0, None
     while ((imax is None or step < imax) and
            (step == 0 or step < imin or (
@@ -61,124 +83,96 @@ def imain(prg, future_sigs, program_parts, on_model, imin=0, imax=None, istop="S
                 if ((step - i >= 0 and root_name == "always") or
                         (step - i > 0 and root_name == "dynamic") or
                         (step - i == 0 and root_name == "initial")):
-                    parts.append((part_name, [Number(step - i), Number(step)]))
+                    parts.append((part_name, [Number(lib, step - i), Number(lib, step)]))
         if step > 0:
-            prg.release_external(Function("__final", [Number(step-1)]))
-            prg.cleanup()
+            _set_external(lib, prg, "__final", step - 1, ExternalType.Release)
         prg.ground(parts)
         thy.translate(step, prg)
-        prg.assign_external(Function("__final", [Number(step)]), True)
+        _set_external(lib, prg, "__final", step, ExternalType.True_)
         assumptions = []
         for name, arity, positive in future_sigs:
-            for atom in prg.symbolic_atoms.by_signature(name, arity, positive):
-                if atom.symbol.arguments[-1].number > step:
+            atoms = prg.base.get((name, arity, positive))
+            if atoms is None:
+                continue
+            for sym, atom in atoms.items():
+                if sym.arguments[-1].number > step:
                     assumptions.append(-atom.literal)
-        ret, step = prg.solve(on_model=lambda m: on_model(m, step), assumptions=assumptions), step+1
+        horizon = step
+        callback = None if on_model is None else lambda m: on_model(m, horizon)
+        ret = prg.solve(on_model=callback, assumptions=assumptions)
+        step += 1
 
 
-class TelApp(Application):
+class TelApp(App):
     """
-    Application object as accepted by clingo.clingo_main().
+    Application object as accepted by `clingo.app.clingo_main`.
 
     Rewrites the incoming temporal logic programs into incremental ASP programs
     and solves them.
     """
-    def __init__(self):
+
+    def __init__(self, lib: Library):
         """
         Initializes the application setting the program name.
+        """
+        super().__init__("telingo", __version__)
+        self._lib = lib
+        self._imin = 0
+        self._imax = None
+        self._istop = "SAT"
 
-        See clingo.clingo_main().
-        """
-        self.program_name = "telingo"
-        self.version = "2.1.2"
+    def _parse_imin(self, value: str) -> None:
+        self._imin = int(value)
+        if self._imin < 0:
+            raise ValueError("tmin must be non-negative")
 
-        self.__imin = 0
-        self.__imax = None
-        self.__istop = "SAT"
-        self.__horizon = 0
+    def _parse_imax(self, value: str) -> None:
+        if value:
+            self._imax = int(value)
+            if self._imax < 0:
+                raise ValueError("tmax must be non-negative")
+        else:
+            self._imax = None
 
-    def __on_model(self, model, horizon):
-        """
-        Prints the atoms in a model grouped by state.
+    def _parse_istop(self, value: str) -> None:
+        self._istop = value.upper()
+        if self._istop not in ("SAT", "UNSAT", "UNKNOWN"):
+            raise ValueError("tstop must be one of sat, unsat, or unknown")
 
-        Arguments:
-        model -- The model to print.
-        horizon -- The number of states.
-        """
-        # pylint: disable=unused-argument
-        self.__horizon = horizon
-
-    def __parse_imin(self, value):
-        """
-        Parse imin argument.
-        """
-        self.__imin = int(value)
-        return self.__imin >= 0
-
-    def __parse_imax(self, value):
-        """
-        Parse imax argument.
-        """
-        if len(value) > 0:
-            self.__imax = int(value)
-            return self.__imax >= 0
-        self.__imax = None
-        return True
-
-    def __parse_istop(self, value):
-        """
-        Parse istop argument.
-        """
-        self.__istop = value.upper()
-        return self.__istop in ["SAT", "UNSAT", "UNKNOWN"]
-
-    def print_model(self, model, printer):
-        table = {}
-        for sym in model.symbols(shown=True):
-            if sym.type == SymbolType.Function and len(sym.arguments) > 0:
-                table.setdefault(sym.arguments[-1].number, []).append(Function(sym.name, sym.arguments[:-1], sym.positive))
-        for step in range(self.__horizon+1):
-            symbols = table.get(step, [])
-            sys.stdout.write(" State {}:".format(step))
-            sig = None
-            for sym in sorted(symbols):
-                if not sym.name.startswith('__'):
-                    if (sym.name, len(sym.arguments), sym.positive) != sig:
-                        sys.stdout.write("\n ")
-                        sig = (sym.name, len(sym.arguments), sym.positive)
-                    sys.stdout.write(" {}".format(sym))
-            sys.stdout.write("\n")
-        return True
-
-    def register_options(self, options):
-        """
-        See clingo.clingo_main().
-        """
+    def register_options(self, options: AppOptions) -> None:
+        # let clasp print the atoms of a model grouped by state
+        options.set_default_value("out-step", "last:State")
+        options.set_default_value("out-pred-sep", "\n")
         group = "Telingo Options"
-        options.add(group, "imin", "Minimum number of solving steps [0]", self.__parse_imin, argument="<n>")
-        options.add(group, "imax", "Maximum number of solving steps []", self.__parse_imax, argument="<n>")
-        options.add(group, "istop", dedent("""\
+        options.add(group, "tmin", "Minimum number of solving steps [0]", self._parse_imin, argument="<n>")
+        options.add(group, "tmax", "Maximum number of solving steps []", self._parse_imax, argument="<n>")
+        options.add(group, "tstop", dedent("""\
             Stop criterion [sat]
-                  <arg>: {sat|unsat|unknown}"""), self.__parse_istop)
+                  <arg>: {sat|unsat|unknown}"""), self._parse_istop)
 
-    def main(self, control, files):
+    def main(self, control: Control, files: Sequence[str]) -> None:
         """
         Implements the incremental solving loop.
-
-        This function implements the Application.main() function as required by
-        clingo.clingo_main().
         """
-        with ast.ProgramBuilder(control) as bld:
-            files = [open(path) for path in files]
-            if len(files) == 0:
-                files.append(sys.stdin)
-            future_sigs, program_parts = _tf.transform([path.read() for path in files], bld.add)
+        lib = self._lib
+        inputs = []
+        for path in files or ["-"]:
+            if path == "-":
+                inputs.append(sys.stdin.read())
+            else:
+                with open(path, encoding="utf-8") as handle:
+                    inputs.append(handle.read())
 
-        imain(control, future_sigs, program_parts, self.__on_model, self.__imin, self.__imax, self.__istop)
+        prg = Program(lib)
+        future_sigs, program_parts = transform(lib, inputs, prg.add)
+        control.join(prg)
+
+        imain(lib, control, future_sigs, program_parts, None, self._imin, self._imax, self._istop)
 
 
-def main():
+def main() -> None:
     """
     Run the telingo application.
     """
-    sys.exit(int(clingo_main(TelApp(), sys.argv[1:])))
+    lib = Library()
+    sys.exit(int(clingo_main(lib, sys.argv[1:], TelApp(lib))))

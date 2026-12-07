@@ -1,142 +1,144 @@
 """
-This module contains the basic transformer to traves and change an AST as well
-as constants used during translation.
-
-Classes:
-Transformer -- Base class to modify ASTs.
-
-Functions:
-str_location   -- Turn a location into a string.
-is_constraint  -- Check whether a statement is a constraint.
-is_normal      -- Check whether a statement is a normal rule.
-is_disjunction -- Check whether a statement is a disjunctive rule.
-
-Constants:
-g_future_prefix           -- Prefix for predicates referring to the future.
-g_variable_prefix         -- Prefix for auxiliary variables.
-g_time_parameter_name     -- Prefix for the time parameter.
-g_time_parameter_name_alt -- Prefix for the second time parameter used when
-                             grounding rules within a given range.
+Basic infrastructure to traverse and rewrite clingo ASTs, as well as constants
+and helpers used during translation.
 """
 
-import clingo as _clingo
-from clingo import ast as _ast
+from functools import singledispatchmethod
+
+from clingo.ast.head import HeadDisjunction, HeadSimpleLiteral
+from clingo.ast.literals import LiteralBoolean, LiteralSymbolic, Sign
+from clingo.ast.statements import StatementExternal, StatementRule
+from clingo.ast.terms import TermSymbolic
+from clingo.core import Library, Location, Position
+from clingo.symbol import Function
+
+__all__ = [
+    "Transformer",
+    "external",
+    "g_future_prefix",
+    "g_time_parameter_name",
+    "g_time_parameter_name_alt",
+    "g_variable_prefix",
+    "is_constraint",
+    "is_disjunction",
+    "is_normal",
+    "make_location",
+    "str_location",
+    "time_term",
+]
 
 g_future_prefix = "__future_"
+"""Prefix for predicates referring to the future."""
 g_variable_prefix = "X"
+"""Prefix for auxiliary variables."""
 g_time_parameter_name = "__t"
+"""Name of the time parameter."""
 g_time_parameter_name_alt = "__u"
+"""Name of the second time parameter used when grounding rules within a range."""
 
-def str_location(loc):
+
+def str_location(loc: Location) -> str:
     """
-    This function takes a location from a clingo AST and transforms it into a
-    readable format.
+    Turn a location into a readable string.
     """
-    begin = loc.begin
-    end   = loc.end
-    ret = "{}:{}:{}".format(begin.filename, begin.line, begin.column)
-    dash = True
-    eq = begin.filename == end.filename
-    if not eq:
-        ret += "{}{}".format("-" if dash else ":", end.filename)
-        dash = False
-    eq = eq and begin.line == end.line
-    if not eq:
-        ret += "{}{}".format("-" if dash else ":", end.line)
-        dash = False
-    eq = eq and begin.column == end.column
-    if not eq:
-        ret += "{}{}".format("-" if dash else ":", end.column)
-        dash = False
+    begin, end = loc.begin, loc.end
+    ret = f"{begin.file}:{begin.line}:{begin.column}"
+    if begin.file != end.file:
+        return f"{ret}-{end.file}:{end.line}:{end.column}"
+    if begin.line != end.line:
+        return f"{ret}-{end.line}:{end.column}"
+    if begin.column != end.column:
+        return f"{ret}-{end.column}"
     return ret
 
-def is_constraint(s):
+
+def make_location(lib: Library, name: str = "<transform>") -> Location:
     """
-    Check if the given AST node is a constraint.
+    Create a location for generated AST nodes.
+    """
+    pos = Position(lib, name, 1, 1)
+    return Location(pos, pos)
+
+
+def time_term(lib: Library, loc: Location, name: str = g_time_parameter_name) -> TermSymbolic:
+    """
+    Create the term referring to the given time parameter.
+    """
+    return TermSymbolic(lib, loc, Function(lib, name))
+
+
+def is_constraint(stm) -> bool:
+    """
+    Check if the given statement is a constraint.
 
     As a special case this function also considers rules with a negative
     literal in the head as a constraint.
     """
-    return (s.ast_type == _ast.ASTType.Rule and s.head.ast_type == _ast.ASTType.Literal and
-            ((s.head.atom.ast_type == _ast.ASTType.BooleanConstant and not s.head.atom.value) or
-             (s.head.sign != _ast.Sign.NoSign)))
+    if not isinstance(stm, StatementRule) or not isinstance(stm.head, HeadSimpleLiteral):
+        return False
+    lit = stm.head.literal
+    return (isinstance(lit, LiteralBoolean) and not lit.value) or lit.sign != Sign.NoSign
 
-def is_normal(s):
+
+def is_normal(stm) -> bool:
     """
     Check if the given statement is a normal rule.
     """
-    return (s.ast_type == _ast.ASTType.Rule and
-            s.head.ast_type == _ast.ASTType.Literal and
-            s.head.sign == _ast.Sign.NoSign and
-            s.head.atom.ast_type == _ast.ASTType.SymbolicAtom)
+    return (
+        isinstance(stm, StatementRule)
+        and isinstance(stm.head, HeadSimpleLiteral)
+        and isinstance(stm.head.literal, LiteralSymbolic)
+        and stm.head.literal.sign == Sign.NoSign
+    )
 
-def is_disjunction(s):
+
+def is_disjunction(stm) -> bool:
     """
-    Check if a given AST node is a disjunction.
+    Check if the given statement is a disjunctive rule.
 
-    Normal rules and constraints are not conisdered disjunctions.
+    Normal rules and constraints are not considered disjunctions.
     """
-    return (s.ast_type == _ast.ASTType.Rule and s.head.ast_type == _ast.ASTType.Disjunction)
+    return isinstance(stm, StatementRule) and isinstance(stm.head, HeadDisjunction)
 
-class TelTransformer:
+
+def external(lib: Library, loc: Location, atom, body) -> StatementExternal:
     """
-    Basic visitor to traverse and modify an AST.
-
-    Transformers to modify an AST should subclass this class and add visit_TYPE
-    methods where TYPE corresponds to an ASTType. This function is called
-    whenever a node of the respective type is visited. Its return value will
-    replace the node in the parent.
-
-    Function visit should be called on the root of the AST to be visited. It is
-    the users responsibility to visit children of nodes that have node-specific
-    visitor.
+    Create an external directive for the given atom (a term) that is false by
+    default.
     """
-    def visit_children(self, x, *args, **kwargs):
-        """
-        Visits and transforms the children of the given node.
-        """
-        updated = []
-        for key in x.keys:
-            if key in x.child_keys:
-                value = self.visit(getattr(x, key), *args, **kwargs)
-                updated.append(value)
-            else:
-                updated.append(getattr(x, key))
-        return x.__class__(*updated)
+    return StatementExternal(lib, loc, atom, body, TermSymbolic(lib, loc, Function(lib, "false")))
 
-    def visit(self, x, *args, **kwargs):
-        """
-        Visits the given node and returns its transformation.
 
-        If there is a matching visit_TYPE function where TYPE corresponds to
-        the ASTType of the given node then this function called and its value
-        returned. Otherwise, its children are visited and transformed.
+class Transformer:
+    """
+    Base class for AST transformers built on `functools.singledispatchmethod`.
 
-        This function accepts additional positional and keyword arguments,
-        which are passed to node-specific visit functions and to the visit
-        function called for child nodes.
-        """
-        if hasattr(x, "ast_type"):
-            attr = "visit_" + str(x.ast_type)
-            if hasattr(self, attr):
-                return getattr(self, attr)(x, *args, **kwargs)
-            else:
-                return self.visit_children(x, *args, **kwargs)
-        elif isinstance(x, list):
-            return [self.visit(y, *args, **kwargs) for y in x]
-        elif x is None:
-            return x
-        else:
-            raise TypeError("unexpected type")
+    Subclasses define their own dispatching `visit` method whose generic case
+    calls `fallback`, which transforms the children of a node. Following the
+    protocol of `clingo.ast.AST.transform`, handlers return a new node or
+    `None` if the node did not change. Calling a transformer always returns the
+    resulting node.
+    """
 
-    def __call__(self, x, *args, **kwargs):
-        """
-        Alternative way to call visit.
-        """
-        return self.visit(x, *args, **kwargs)
+    def __init__(self, lib: Library):
+        self.lib = lib
 
-_version = _clingo.__version__.split(".")
-if int(_version[0]) >= 5 and int(_version[1]) >= 4:
-    External = lambda loc, head, body: _ast.External(loc, head, body, _ast.Function(loc, "false", [], False))
-else:
-    External = _ast.External
+    def fallback(self, node, *args, **kwargs):
+        """
+        Transform the children of the given node.
+        """
+        return node.transform(self.lib, self.visit, *args, **kwargs)
+
+    @singledispatchmethod
+    def visit(self, node, *args, **kwargs):
+        """
+        Visit the given node.
+        """
+        return self.fallback(node, *args, **kwargs)
+
+    def __call__(self, node, *args, **kwargs):
+        """
+        Transform the given node returning the (possibly unchanged) node.
+        """
+        ret = self.visit(node, *args, **kwargs)
+        return node if ret is None else ret

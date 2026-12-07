@@ -4,3 +4,6 @@ __pycache__/
 *.swp
 .DS_Store
 .mypy_cache/
+build/
+dist/
+.coverage

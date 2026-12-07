@@ -1,0 +1,41 @@
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "telingo"
+dynamic = ["version"]
+description = "System to solve dynamic temporal logic programs."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "MIT"
+license-files = ["LICENSE.md"]
+authors = [
+    { name = "Roland Kaminski", email = "kaminski@cs.uni-potsdam.de" },
+    { name = "Francois Laferriere" },
+]
+classifiers = [
+    "Programming Language :: Python :: 3",
+    "Operating System :: OS Independent",
+]
+dependencies = ["clingo>=6"]
+
+[project.optional-dependencies]
+test = ["pytest"]
+
+[project.urls]
+Homepage = "https://potassco.org/"
+Repository = "https://github.com/potassco/telingo"
+
+[project.scripts]
+telingo = "telingo:main"
+
+[tool.setuptools.packages.find]
+include = ["telingo*"]
+
+[tool.setuptools.dynamic]
+version = { attr = "telingo.__version__" }
+
+[tool.pytest.ini_options]
+testpaths = ["telingo/tests"]
+python_files = ["*_test.py"]

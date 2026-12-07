@@ -22,12 +22,12 @@ jobs:
       run: |
         sudo apt-get install python3 python3-pip
         pip3 install --user --upgrade --force-reinstall pip
-        python3 -m pip install --user --upgrade setuptools wheel
+        python3 -m pip install --user --upgrade build
 
     - name: Install prerequisites (wip)
       if: ${{ github.event.inputs.wip == 'true' }}
       run: |
-        python3 -m pip install --user --extra-index-url https://test.pypi.org/simple/ clingo
+        python3 -m pip install --user --pre --extra-index-url https://test.pypi.org/simple/ clingo
 
     - name: Install prerequisites (release)
       if: ${{ github.event.inputs.wip == 'false' }}

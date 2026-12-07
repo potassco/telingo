@@ -18,8 +18,9 @@ project's root directory.
 
 # Installation
 
-Either run *telingo* directly from source or install it by the usual means
-provided by Python. We also provide anaconda packages for easy installation of
+*Telingo* requires Python 3.11 or later and *clingo* 6. Either run *telingo*
+directly from source or install it by the usual means provided by Python, e.g.,
+`pip install .` from the project's root directory. We also provide anaconda packages for easy installation of
 all dependencies:
 
 - <https://anaconda.org/potassco/telingo>
@@ -116,7 +117,7 @@ unloaded.
 ```
 
 By default *telingo* stops unfolding states as soon as an answer set is found.
-Running with option `--imin=2` results in the following output:
+Running with option `--tmin=2` results in the following output:
 
 ```
 Solving...
@@ -128,15 +129,18 @@ Answer: 1
  State 0:
   unloaded
  State 1:
-  shoot
   unloaded
+  wait
 SATISFIABLE
 ```
 
 The output shows that two states have been unfolded on after the other. For the
 first answer, there was only one state, the initial situation, where the gun
 was unloaded. In the second answer, the second state has been unfolded and the
-gun been shot (even though unloaded).
+shooter waited.
+
+Note that *telingo* prints the atoms of each state using clasp's `--out-step`
+option. States after the last state containing an atom are not printed.
 
 ## Example II
 

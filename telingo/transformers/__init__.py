@@ -66,169 +66,209 @@ Functions:
 transform -- transforms telingo programs into incremental ASP
 """
 
-from . import transformer as _tf
-from . import program as _prg
+from collections.abc import Callable, Iterable
+from textwrap import dedent
 
-import clingo as _clingo
-from clingo import ast as _ast
-from textwrap import dedent as _dedent
+from clingo.ast import parse_string
+from clingo.ast.body import BodySimpleLiteral
+from clingo.ast.head import HeadSimpleLiteral
+from clingo.ast.literals import LiteralSymbolic, Sign
+from clingo.ast.statements import StatementProgram, StatementRule, StatementShowSignature
+from clingo.ast.terms import (
+    ArgumentTuple,
+    TermFunction,
+    TermSymbolic,
+    TermUnaryOperation,
+    TermVariable,
+    UnaryOperator,
+)
+from clingo.core import Library
+from clingo.symbol import Number
 
-def transform(inputs, callback):
+from .program import ProgramTransformer
+from .transformer import (
+    external,
+    g_future_prefix,
+    g_time_parameter_name,
+    g_time_parameter_name_alt,
+    g_variable_prefix,
+    make_location,
+    time_term,
+)
+
+__all__ = ["transform"]
+
+THEORY = dedent("""\
+    #theory tel {
+        formula_body  {
+            &   : 7, unary;         % prefix for keywords
+            -   : 7, unary;         % classical negation
+            +   : 6, binary, left;  % arithmetic +
+            -   : 6, binary, left;  % arithmetic -
+            ~   : 5, unary;         % negation
+            <   : 5, unary;         % previous
+            <   : 5, binary, right; % n x previous
+            <:  : 5, unary;         % weak previous
+            <:  : 5, binary, right; % n x weak previous
+            <?  : 5, unary;         % eventually-
+            <*  : 5, unary;         % always-
+            <<  : 5, unary;         % initially
+            >   : 5, unary;         % next
+            >   : 5, binary, right; % n x next
+            >:  : 5, unary;         % weak next
+            >:  : 5, binary, right; % n x weak next
+            >?  : 5, unary;         % eventually+
+            >*  : 5, unary;         % always+
+            >>  : 5, unary;         % finally
+            >*  : 4, binary, left;  % release
+            >?  : 4, binary, left;  % until
+            <*  : 4, binary, left;  % trigger
+            <?  : 4, binary, left;  % since
+            &   : 3, binary, left;  % and
+            |   : 2, binary, left;  % or
+            <-  : 1, binary, left;  % left implication
+            ->  : 1, binary, left;  % right implication
+            <>  : 1, binary, left;  % equivalence
+            ;>  : 0, binary, right; % sequence next
+            ;>: : 0, binary, right; % sequence weak next
+            <;  : 0, binary, left;  % sequence previous
+            <:; : 0, binary, left   % sequence weak previous
+        };
+        formula_head  {
+            &   : 7, unary;         % prefix for keywords
+            -   : 7, unary;         % classical negation
+            +   : 6, binary, left;  % arithmetic +
+            -   : 6, binary, left;  % arithmetic -
+            ~   : 5, unary;         % negation
+            >   : 5, unary;         % next
+            >   : 5, binary, right; % n x next
+            >:  : 5, unary;         % weak next
+            >:  : 5, binary, right; % n x weak next
+            >?  : 5, unary;         % eventually+
+            >*  : 5, unary;         % always+
+            >>  : 5, unary;         % finally
+            >*  : 4, binary, left;  % release
+            >?  : 4, binary, left;  % until
+            &   : 3, binary, left;  % and
+            |   : 2, binary, left;  % or
+            ;>  : 0, binary, right; % sequence next
+            ;>: : 0, binary, right  % sequence weak next
+        };
+        &tel/1 : formula_body, body;
+        &__tel_head/1 : formula_body, head
+    }.
+    #theory del {
+        formula_body  {
+            &   : 7, unary;         % prefix for keywords
+            ?   : 4, unary;         % check
+            *   : 3, unary;         % kleene star
+            +   : 2, binary, left;  % choice
+            ;;  : 1, binary, left;  % sequence
+            .>? : 0, binary, right; % diamond (eventually)
+            .>* : 0, binary, right  % box (always)
+        };
+        &del/1 : formula_body, body
+    }.
+    """)
+
+
+def transform(lib: Library, inputs: Iterable[str], callback: Callable) -> tuple[list, list]:
     """
-    Transforms the given list of temporal programs in string form into an ASP
-    program.
+    Transforms the given temporal programs in string form into an ASP program.
 
     Returns the future predicates whose atoms have to be set to false if
     referring to the future, and program parts that have to be regrounded if
     there are constraints referring to the future.
 
     Arguments:
+    lib      -- The library to store symbols in.
     inputs   -- The list of inputs.
     callback -- Callback for rewritten statements.
     """
-    loc = _ast.Location(_ast.Position('<transform>', 1, 1), _ast.Position('<transform>', 1, 1))
+    loc = make_location(lib)
     future_predicates = set()
-    constraint_parts  = {}
-    time              = _ast.SymbolicTerm(loc, _clingo.Function(_tf.g_time_parameter_name))
-    wrap_lit          = lambda a: _ast.Literal(loc, _ast.Sign.NoSign, a)
+    constraint_parts = {}
+    time = time_term(lib, loc)
+    params = [g_time_parameter_name, g_time_parameter_name_alt]
+
+    def program(name):
+        callback(StatementProgram(lib, loc, name, params))
+
+    def literal(atom):
+        return LiteralSymbolic(lib, loc, Sign.NoSign, atom)
+
+    def function(name, arguments):
+        return TermFunction(lib, loc, name, [ArgumentTuple(lib, arguments)])
 
     # apply transformer to program
-    def append(s):
-        if s is not None:
-            callback(s)
     aux_rules = []
-    transformer = _prg.ProgramTransformer(future_predicates, constraint_parts, aux_rules)
+    transformer = ProgramTransformer(lib, future_predicates, constraint_parts, aux_rules)
+
+    def append(stm):
+        stm = transformer.transform(stm)
+        if stm is not None:
+            callback(stm)
+
     for i in inputs:
-        _ast.parse_string(i, lambda s: append(transformer.visit(s)))
+        parse_string(lib, i, append)
     if aux_rules:
-        callback(_ast.Program(loc, "always", [_ast.Id(loc, _tf.g_time_parameter_name), _ast.Id(loc, _tf.g_time_parameter_name_alt)]))
+        program("always")
         for rule in aux_rules:
             callback(rule)
 
     # add auxiliary rules for future predicates
     future_sigs = []
-    if len(future_predicates) > 0:
-        callback(_ast.Program(loc, "always", [_ast.Id(loc, _tf.g_time_parameter_name), _ast.Id(loc, _tf.g_time_parameter_name_alt)]))
+    if future_predicates:
+        program("always")
         for name, arity, positive, shift in sorted(future_predicates):
-            variables = [ _ast.Variable(loc, "{}{}".format(_tf.g_variable_prefix, i)) for i in range(arity) ]
-            s = _ast.SymbolicTerm(loc, _clingo.Number(shift))
-            t_shifted = _ast.BinaryOperation(loc, _ast.BinaryOperator.Plus, time, s)
-            add_sign = lambda lit: lit if positive else _ast.UnaryOperation(loc, _ast.UnaryOperator.Minus, lit)
-            p_current = _ast.SymbolicAtom(add_sign(_ast.Function(loc, name, variables + [time], False)))
-            f_current =  _ast.SymbolicAtom(add_sign(_ast.Function(loc, _tf.g_future_prefix + name, variables + [s, time], False)))
-            callback(_ast.Rule(loc, wrap_lit(p_current), [wrap_lit(f_current)]))
-            future_sigs.append((_tf.g_future_prefix + name, arity + 2, positive))
+            variables = [TermVariable(lib, loc, f"{g_variable_prefix}{i}") for i in range(arity)]
+            s = TermSymbolic(lib, loc, Number(lib, shift))
+
+            def add_sign(atom):
+                return atom if positive else TermUnaryOperation(lib, loc, UnaryOperator.Minus, atom)
+
+            p_current = add_sign(function(name, [*variables, time]))
+            f_current = add_sign(function(g_future_prefix + name, [*variables, s, time]))
+            callback(StatementRule(lib, loc, HeadSimpleLiteral(lib, literal(p_current)),
+                                   [BodySimpleLiteral(lib, literal(f_current))]))
+            future_sigs.append((g_future_prefix + name, arity + 2, positive))
 
     # gather rules for constraints referring to the future
     reground_parts = []
-    if len(constraint_parts) > 0:
-        for (name, shift), rules in constraint_parts.items():
-            assert(shift > 0)
-            params = [_ast.Id(loc, _tf.g_time_parameter_name), _ast.Id(loc, _tf.g_time_parameter_name_alt)]
-            # parts to be regrounded
-            part = "{}_0_{}".format(name, shift-1)
-            callback(_ast.Program(loc, part, params))
-            for p, l in rules:
-                callback(p)
-            reground_parts.append((name, part, range(shift)))
-            # parts that no longer have to be regrounded
-            last_part = "{}_{}".format(name, shift)
-            callback(_ast.Program(loc, last_part, params))
-            for p, l in rules:
-                callback(l)
-            reground_parts.append((name, last_part, range(shift, shift+1)))
+    for (name, shift), rules in constraint_parts.items():
+        assert shift > 0
+        # parts to be regrounded
+        part = f"{name}_0_{shift - 1}"
+        program(part)
+        for rule, _ in rules:
+            callback(rule)
+        reground_parts.append((name, part, range(shift)))
+        # parts that no longer have to be regrounded
+        last_part = f"{name}_{shift}"
+        program(last_part)
+        for _, rule in rules:
+            callback(rule)
+        reground_parts.append((name, last_part, range(shift, shift + 1)))
 
-    def add_part(part_name, atom_name, statement, wrap=lambda x: x):
-        params = [_ast.Id(loc, _tf.g_time_parameter_name), _ast.Id(loc, _tf.g_time_parameter_name_alt)]
-        callback(_ast.Program(loc, part_name, params))
-        atom = wrap(_ast.SymbolicAtom(_ast.Function(loc, atom_name, [time], False)))
-        callback(statement(loc, atom, []))
-    add_part('initial', '__initial', _ast.Rule, wrap_lit)
-    add_part('always', '__final', _tf.External)
+    program("initial")
+    callback(StatementRule(lib, loc, HeadSimpleLiteral(lib, literal(function("__initial", [time]))), []))
+    program("always")
+    callback(external(lib, loc, function("__final", [time]), []))
 
-    reground_parts.append(('always',  'always',  range(1)))
-    reground_parts.append(('dynamic', 'dynamic', range(1)))
-    reground_parts.append(('initial', 'initial', range(1)))
+    reground_parts.append(("always", "always", range(1)))
+    reground_parts.append(("dynamic", "dynamic", range(1)))
+    reground_parts.append(("initial", "initial", range(1)))
 
-    def no_program(s):
-        if s.ast_type != _ast.ASTType.Program:
-            callback(s)
+    # hide auxiliary atoms
+    hidden = {("__initial", 1, True), ("__final", 1, True), *future_sigs}
+    hidden.update((name, arity, True) for name, arity in transformer.aux_signatures)
+    for name, arity, positive in sorted(hidden):
+        callback(StatementShowSignature(lib, loc, name, arity, not positive, False))
 
-    _ast.parse_string(_dedent('''\
-        #theory tel {
-            formula_body  {
-                &   : 7, unary;         % prefix for keywords
-                -   : 7, unary;         % classical negation
-                +   : 6, binary, left;  % arithmetic +
-                -   : 6, binary, left;  % arithmetic -
-                ~   : 5, unary;         % negation
-                <   : 5, unary;         % previous
-                <   : 5, binary, right; % n x previous
-                <:  : 5, unary;         % weak previous
-                <:  : 5, binary, right; % n x weak previous
-                <?  : 5, unary;         % eventually-
-                <*  : 5, unary;         % always-
-                <<  : 5, unary;         % initially
-                >   : 5, unary;         % next
-                >   : 5, binary, right; % n x next
-                >:  : 5, unary;         % weak next
-                >:  : 5, binary, right; % n x weak next
-                >?  : 5, unary;         % eventually+
-                >*  : 5, unary;         % always+
-                >>  : 5, unary;         % finally
-                >*  : 4, binary, left;  % release
-                >?  : 4, binary, left;  % until
-                <*  : 4, binary, left;  % trigger
-                <?  : 4, binary, left;  % since
-                &   : 3, binary, left;  % and
-                |   : 2, binary, left;  % or
-                <-  : 1, binary, left;  % left implication
-                ->  : 1, binary, left;  % right implication
-                <>  : 1, binary, left;  % equivalence
-                ;>  : 0, binary, right; % sequence next
-                ;>: : 0, binary, right; % sequence weak next
-                <;  : 0, binary, left;  % sequence previous
-                <:; : 0, binary, left   % sequence weak previous
-            };
-            formula_head  {
-                &   : 7, unary;         % prefix for keywords
-                -   : 7, unary;         % classical negation
-                +   : 6, binary, left;  % arithmetic +
-                -   : 6, binary, left;  % arithmetic -
-                ~   : 5, unary;         % negation
-                >   : 5, unary;         % next
-                >   : 5, binary, right; % n x next
-                >:  : 5, unary;         % weak next
-                >:  : 5, binary, right; % n x weak next
-                >?  : 5, unary;         % eventually+
-                >*  : 5, unary;         % always+
-                >>  : 5, unary;         % finally
-                >*  : 4, binary, left;  % release
-                >?  : 4, binary, left;  % until
-                &   : 3, binary, left;  % and
-                |   : 2, binary, left;  % or
-                ;>  : 0, binary, right; % sequence next
-                ;>: : 0, binary, right  % sequence weak next
-            };
-            &tel/1 : formula_body, body;
-            &__tel_head/1 : formula_body, head
-        }.
-        '''), no_program)
+    def no_program(stm):
+        if not isinstance(stm, StatementProgram):
+            callback(stm)
 
-
-    _ast.parse_string(_dedent('''\
-        #theory del {
-            formula_body  {
-                &   : 7, unary;         % prefix for keywords
-                ?   : 4, unary;         % check
-                *   : 3, unary;         % kleene star
-                +   : 2, binary, left;  % choice
-                ;;  : 1, binary, left;  % sequence
-                .>? : 0, binary, right; % diamond (eventually)
-                .>* : 0, binary, right  % box (always)
-            };
-            &del/1 : formula_body, body
-        }.
-        '''), no_program)
+    parse_string(lib, THEORY, no_program)
 
     return future_sigs, reground_parts

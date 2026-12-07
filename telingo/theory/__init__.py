@@ -3,10 +3,14 @@ This module exports functions to translate (ground) theory atoms to rules via
 clingo's backend.
 """
 
-import clingo as _clingo
-from . import formula as _frm
-from . import body as _bd
-from . import head as _hd
+from clingo.control import Control
+from clingo.core import Library
+
+from .body import translate_elements
+from .formula import Context
+from .head import translate_formula
+
+__all__ = ["Theory"]
 
 class Theory:
     """
@@ -24,10 +28,11 @@ class Theory:
     __todo          -- List of formulas to translate.
     __false_literal -- A literal that is false used during translation.
     """
-    def __init__(self):
+    def __init__(self, lib: Library):
         """
         Initializes an empty theory.
         """
+        self.__lib = lib
         self.__formulas = {}
         self.__todo_keys = set()
         self.__todo = []
@@ -62,10 +67,10 @@ class Theory:
                    literal yet.
         """
         if self.__false_literal is None:
-            self.__false_literal = backend.add_atom()
+            self.__false_literal = backend.atom()
         return self.__false_literal
 
-    def translate(self, horizon, prg):
+    def translate(self, horizon: int, prg: Control) -> None:
         """
         Translates the next step for the given horizon.
 
@@ -75,25 +80,27 @@ class Theory:
         horizon -- The current horizon.
         prg     -- Control object (with theory atoms).
         """
-        for atom in prg.theory_atoms:
-            if atom.term.name == "del" and len(atom.term.arguments) == 1:
-                step    = atom.term.arguments[0].number
-                formula = _bd.translate_elements(atom.elements, self.add_formula, True)
+        lib = self.__lib
+        for atom in prg.base.theory:
+            name = atom.name
+            if len(name.arguments) != 1:
+                continue
+            step = name.arguments[0].number
+            if name.name == "del":
+                formula = translate_elements(lib, atom.elements, self.add_formula, True)
                 formula.add_atom(atom.literal, step)
                 self.add_todo(formula, step)
-            elif atom.term.name == "tel" and len(atom.term.arguments) == 1:
-                step    = atom.term.arguments[0].number
-                formula = _bd.translate_elements(atom.elements, self.add_formula, False)
+            elif name.name == "tel":
+                formula = translate_elements(lib, atom.elements, self.add_formula, False)
                 formula.add_atom(atom.literal, step)
                 self.add_todo(formula, step)
-            elif atom.term.name == "__tel_head" and len(atom.term.arguments) == 1:
-                step    = atom.term.arguments[0].number
-                formula = _hd.translate_formula(atom, self.add_formula)
+            elif name.name == "__tel_head":
+                formula = translate_formula(lib, atom, self.add_formula)
                 self.add_todo(formula, step)
 
-        if len(self.__todo) > 0:
+        if self.__todo:
             todo, self.__todo, self.__todo_keys = self.__todo, [], set()
-            with prg.backend() as b:
-                ctx = _frm.Context(b, prg.symbolic_atoms, self.add_todo, self.add_formula, self.false_literal, horizon)
+            with prg.backend as b:
+                ctx = Context(lib, b, prg.base, self.add_todo, self.add_formula, self.false_literal, horizon)
                 for step, formula in todo:
                     formula.translate(ctx, step)

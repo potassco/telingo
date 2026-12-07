@@ -1,138 +1,273 @@
 """
-Module with functions to transform programs.
-
-Classes:
-ProgramTransformer -- Class to transform programs.
+Transformation of temporal programs into incremental programs.
 """
 
-from . import transformer as _tf
-from . import term as _tt
-from . import head as _th
+from functools import singledispatchmethod
 
-import clingo as _clingo
-from clingo import ast as _ast
+from clingo.ast.aggregates import SetAggregateElement
+from clingo.ast.body import BodyAggregate, BodyConditionalLiteral, BodySetAggregate, BodySimpleLiteral, BodyTheoryAtom
+from clingo.ast.head import HeadAggregateElement, HeadConditionalLiteral, HeadSimpleLiteral, HeadTheoryAtom
+from clingo.ast.literals import LiteralBoolean, LiteralComparison, LiteralSymbolic, Sign
+from clingo.ast.statements import (
+    OptimizeElement,
+    StatementDefined,
+    StatementEdge,
+    StatementExternal,
+    StatementHeuristic,
+    StatementOptimize,
+    StatementProgram,
+    StatementProject,
+    StatementProjectSignature,
+    StatementRule,
+    StatementShow,
+    StatementShowSignature,
+    StatementWeakConstraint,
+)
+from clingo.ast.terms import ArgumentTuple, TermFunction, TermSymbolic
+from clingo.core import Library, Location
+from clingo.symbol import SymbolType
 
-class ProgramTransformer(_ast.Transformer):
+from .head import HeadTransformer
+from .term import TermTransformer
+from .transformer import (
+    Transformer,
+    g_time_parameter_name,
+    g_time_parameter_name_alt,
+    is_constraint,
+    is_normal,
+    str_location,
+    time_term,
+)
+
+__all__ = ["ProgramTransformer"]
+
+_BODY_STATEMENTS = (
+    StatementRule,
+    StatementWeakConstraint,
+    StatementShow,
+    StatementProject,
+    StatementExternal,
+    StatementEdge,
+    StatementHeuristic,
+)
+
+
+def _theory_name(term) -> str | None:
+    """
+    Return the name of a theory atom if it has no arguments.
+    """
+    match term:
+        case TermFunction(name=name, pool=[]) | TermFunction(name=name, pool=[ArgumentTuple(arguments=[])]):
+            return name
+        case TermSymbolic(symbol=sym) if sym.type == SymbolType.Function and not sym.arguments:
+            return sym.name
+    return None
+
+
+class ProgramTransformer(Transformer):
     """
     Rewrites all temporal operators in a logic program.
 
-    Statements should be passed one after the other to the visit method.
+    Statements should be passed one after the other to `transform`.
 
     Members:
-    __final            -- Final rules are put into the always program part and
-                          the __final atom put into their body. This flag
-                          indicates that the __final atom has to be appended.
-    __head             -- Indicates that the head of a rule is being visited.
-    __constraint       -- Whether the current statement is a constraint.
-    __negation         -- Whether the child nodes are in the scope of a
-                          negation (this is overridden by positive nested
-                          literals).
-    __normal           -- Whether the current statement is a normal rule.
-    __max_shift        -- The maximum number of steps a rule looks into the
-                          future. Determines window to reground constraints.
-                          Stored as a list with one integer element to allow
-                          passing by reference.
-    __term_transformer -- The transformer used to rewrite terms.
-    __constraint_parts -- Parts that have to be regrounded because of
-                          constraints referring to the future.
-    __aux_rules        -- Auxiliary always quantified rules added during
-                          translation.
+    _final            -- Final rules are put into the always program part and
+                         the __final atom put into their body. This flag
+                         indicates that the __final atom has to be appended.
+    _head             -- Indicates that the head of a rule is being visited.
+    _constraint       -- Whether the current statement is a constraint.
+    _negation         -- Whether the child nodes are in the scope of a
+                         negation.
+    _normal           -- Whether the current statement is a normal rule.
+    _max_shift        -- The maximum number of steps a rule looks into the
+                         future. Determines window to reground constraints.
+                         Stored as a list with one integer element to allow
+                         passing by reference.
+    _part             -- The name of the current program part.
+    _constraint_parts -- Parts that have to be regrounded because of
+                         constraints referring to the future.
+    _aux_rules        -- Auxiliary always quantified rules added during
+                         translation.
     """
-    def __init__(self, future_predicates, constraint_parts, aux_rules):
-        self.__final = False
-        self.__head = False
-        self.__constraint = False
-        self.__negation = False
-        self.__normal = False
-        self.__max_shift = [0]
-        self.__term_transformer = _tt.TermTransformer(future_predicates)
-        self.__head_transformer = _th.HeadTransformer()
-        self.__constraint_parts = constraint_parts
-        self.__aux_rules        = aux_rules
 
-    def __append_final(self, x, param=None):
-        loc = x.location
-        fun = _ast.Function(loc, "__final", [_ast.SymbolicTerm(loc, param)] if param is not None else [], False)
-        x.body.append(_ast.Literal(loc, _ast.Sign.NoSign, _ast.SymbolicAtom(fun)));
+    def __init__(self, lib: Library, future_predicates: set, constraint_parts: dict, aux_rules: list):
+        super().__init__(lib)
+        self._final = False
+        self._head = False
+        self._constraint = False
+        self._negation = False
+        self._normal = False
+        self._max_shift = [0]
+        self._part = "initial"
+        self._term_transformer = TermTransformer(lib, future_predicates)
+        self._head_transformer = HeadTransformer(lib)
+        self._constraint_parts = constraint_parts
+        self._aux_rules = aux_rules
 
-    def visit(self, x, *args, **kwargs):
+    @property
+    def aux_signatures(self) -> set[tuple[str, int]]:
         """
-        Extends the transformer's generic visit method to add the final atom to
-        all AST nodes in final program parts having a body.
-
-        The extension happens before the node is visited normally so the time
-        parameter is added to the atom accordingly.
+        Signatures of auxiliary predicates introduced when translating heads.
         """
-        if self.__final and isinstance(x, _ast.AST) and hasattr(x, "body"):
-            self.__append_final(x)
-        if isinstance(x, _ast.ASTSequence):
-            return _ast.Transformer.visit_sequence(self, x, *args, **kwargs)
+        return self._head_transformer.signatures
 
-        return _ast.Transformer.visit(self, x, *args, **kwargs)
+    # {{{1 helpers
 
-    def visit_Rule(self, rule):
+    def _final_literal(self, loc: Location, param=None):
+        """
+        Create the literal `__final` or `__final(param)`.
+        """
+        lib = self.lib
+        pool = [ArgumentTuple(lib, [param])] if param is not None else []
+        return LiteralSymbolic(lib, loc, Sign.NoSign, TermFunction(lib, loc, "__final", pool))
+
+    def _append_final(self, stm, param=None):
+        """
+        Append the `__final` atom to the body of the given statement.
+        """
+        lib = self.lib
+        lit = self._final_literal(stm.location, param)
+        if isinstance(stm, _BODY_STATEMENTS):
+            return stm.update(lib, body=[*stm.body, BodySimpleLiteral(lib, lit)])
+        if isinstance(stm, StatementOptimize):
+            elements = [elem.update(lib, condition=[*elem.condition, lit]) for elem in stm.elements]
+            return stm.update(lib, elements=elements)
+        return stm
+
+    def _atom(self, atom):
+        """
+        Add a time parameter to an atom outside of a rule head or body.
+        """
+        return self._term_transformer(atom, False, True, False, self._max_shift)
+
+    # {{{1 entry point
+
+    def transform(self, stm):
+        """
+        Transform the given statement.
+
+        Returns None if the statement is to be removed.
+        """
+        if self._final:
+            stm = self._append_final(stm)
+        ret = self.visit(stm)
+        if ret is False:
+            return None
+        return stm if ret is None else ret
+
+    # {{{1 visitor
+
+    @singledispatchmethod
+    def visit(self, node):
+        return self.fallback(node)
+
+    @visit.register
+    def _(self, rule: StatementRule):
         """
         Sets the state flags when visiting a rule.
 
-        After that the head and body of the rule are visited in the right context.
+        After that the head and body of the rule are visited in the right
+        context. Returns False if the rule has been moved into a separate
+        program part.
         """
+        lib = self.lib
         try:
-            self.__head = True
-            self.__max_shift = [0]
-            self.__constraint = _tf.is_constraint(rule)
-            self.__normal = _tf.is_normal(rule)
-            rule.head = self.visit(rule.head)
-            self.__head = False
-            rule.body = self.visit(rule.body)
-            if self.__max_shift[0] > 0 and not self.__final:
-                last = _ast.Rule(rule.location, rule.head, rule.body[:])
-                self.__append_final(rule, _clingo.Function(_tf.g_time_parameter_name_alt))
-                self.__constraint_parts.setdefault((self.__part, self.__max_shift[0]), []).append((rule, last))
-                return None
+            self._head = True
+            self._max_shift = [0]
+            self._constraint = is_constraint(rule)
+            self._normal = is_normal(rule)
+            head = self(rule.head)
+            self._head = False
+            body = [self(lit) for lit in rule.body]
+            rule = rule.update(lib, head=head, body=body)
+            if self._max_shift[0] > 0 and not self._final:
+                last = rule
+                rule = self._append_final(rule, time_term(lib, rule.location, g_time_parameter_name_alt))
+                self._constraint_parts.setdefault((self._part, self._max_shift[0]), []).append((rule, last))
+                return False
         finally:
-            self.__head        = False
-            self.__max_shift   = [0]
-            self.__constraint  = False
-            self.__normal = False
+            self._head = False
+            self._max_shift = [0]
+            self._constraint = False
+            self._normal = False
         return rule
 
-    def visit_Literal(self, literal):
+    def _visit_literal(self, literal):
         """
-        Removes the head flag for negative head literals.
+        Removes the head flag for negative head literals and tracks negation.
         """
-        head = self.__head
+        head, negation = self._head, self._negation
         try:
-            self.__negation = literal.sign != _ast.Sign.NoSign
-            self.__head = self.__head and literal.sign == _ast.Sign.NoSign
-            return literal.update(**self.visit_children(literal))
+            self._negation = literal.sign != Sign.NoSign
+            self._head = self._head and literal.sign == Sign.NoSign
+            return self.fallback(literal)
         finally:
-            self.__negation = False
-            self.__head = head
+            self._negation = negation
+            self._head = head
 
-    def visit_ConditionalLiteral(self, literal):
-        """
-        Make sure that conditions are traversed as non-head literals.
-        """
-        self.visit(literal.literal)
-        head = self.__head
-        try:
-            self.__head = False
-            self.visit(literal.condition)
-        finally:
-            self.__head = head
-        return literal
+    visit.register(LiteralBoolean, _visit_literal)
+    visit.register(LiteralComparison, _visit_literal)
+    visit.register(BodyAggregate, _visit_literal)
+    visit.register(BodySetAggregate, _visit_literal)
 
-    def visit_SymbolicAtom(self, atom):
+    @visit.register
+    def _(self, literal: LiteralSymbolic):
         """
-        Rewrites the given symbolic atom appending a time parameter.
+        Rewrites the atom of the given literal appending a time parameter.
 
         If this atom appears in a head then it is also replaced by a
         corresponding future atom defined later.
         """
-        atom.symbol = self.__term_transformer.visit(atom.symbol, self.__head, not self.__constraint and (not self.__head or not self.__normal), self.__head, self.__max_shift)
-        return atom
+        head = self._head and literal.sign == Sign.NoSign
+        replace_future = head
+        fail_future = not self._constraint and (not head or not self._normal)
+        fail_past = head
+        atom = self._term_transformer(literal.atom, replace_future, fail_future, fail_past, self._max_shift)
+        return literal.update(self.lib, atom=atom)
 
-    def visit_TheoryAtom(self, atom):
+    def _visit_conditional(self, node):
+        """
+        Make sure that conditions are traversed as non-head literals.
+        """
+        literal = self(node.literal)
+        head = self._head
+        try:
+            self._head = False
+            condition = [self(lit) for lit in node.condition]
+        finally:
+            self._head = head
+        return node.update(self.lib, literal=literal, condition=condition)
+
+    visit.register(HeadConditionalLiteral, _visit_conditional)
+    visit.register(BodyConditionalLiteral, _visit_conditional)
+    visit.register(SetAggregateElement, _visit_conditional)
+    visit.register(HeadAggregateElement, _visit_conditional)
+
+    @visit.register
+    def _(self, elem: OptimizeElement):
+        head = self._head
+        try:
+            self._head = False
+            return self.fallback(elem)
+        finally:
+            self._head = head
+
+    def _replace_theory_atom(self, atom, sign: Sign, name: str):
+        """
+        Replace the theory atoms `&initial`, `&final`, `&true`, and `&false`
+        by corresponding literals.
+        """
+        lib, loc = self.lib, atom.location
+        if self._head:
+            sign = Sign.Double
+        if name in ("initial", "final"):
+            term = TermFunction(lib, loc, f"__{name}", [ArgumentTuple(lib, [time_term(lib, loc)])])
+            literal = LiteralSymbolic(lib, loc, sign, term)
+        else:
+            literal = LiteralBoolean(lib, loc, sign, name == "true")
+        return HeadSimpleLiteral(lib, literal) if self._head else BodySimpleLiteral(lib, literal)
+
+    def _visit_theory_atom(self, atom, negation: bool):
         """
         Rewrites theory atoms related to temporal formulas.
 
@@ -141,79 +276,85 @@ class ProgramTransformer(_ast.Transformer):
         `__final`, and atoms of form `&true` and `&false` are rewritten to
         `#true` and `#false`.
         """
-        if atom.term.ast_type == _ast.ASTType.Function and len(atom.term.arguments) == 0:
-            time = lambda loc: _ast.SymbolicTerm(loc, _clingo.Function(_tf.g_time_parameter_name))
-            wrap = lambda loc, atom: _ast.Literal(loc, _ast.Sign.DoubleNegation, atom) if self.__head else atom
-            if atom.term.name == "del" :
-                if not self.__negation and not self.__constraint:
-                        raise RuntimeError("dynamic formulas not supported in this context: {}".format(_tf.str_location(atom.location)))
-                atom.term.arguments = [_ast.SymbolicTerm(atom.term.location, _clingo.Function("__t"))]
-            elif atom.term.name == "tel" :
-                if self.__head:
-                    atom, rules = self.__head_transformer.transform(atom)
-                    self.__aux_rules.extend(rules)
-                else:
-                    if not self.__negation and not self.__constraint:
-                        raise RuntimeError("temporal formulas not supported in this context: {}".format(_tf.str_location(atom.location)))
-                    for element in atom.elements:
-                        if len(element.terms) != 1:
-                            raise RuntimeError("invalid temporal formula: {}".format(_tf.str_location(atom.location)))
-                        self.visit(element.condition)
-                    atom.term = self.__term_transformer.visit(atom.term, False, True, True, self.__max_shift)
-            elif atom.term.name == "initial":
-                atom = wrap(atom.location, _ast.SymbolicAtom(_ast.Function(atom.location, "__initial", [time(atom.location)], False)))
-            elif atom.term.name == "final":
-                atom = wrap(atom.location, _ast.SymbolicAtom(_ast.Function(atom.location, "__final", [time(atom.location)], False)))
-            elif atom.term.name == "true":
-                atom = wrap(atom.location, _ast.BooleanConstant(True))
-            elif atom.term.name == "false":
-                atom = wrap(atom.location, _ast.BooleanConstant(False))
-        return atom
+        lib = self.lib
+        name = _theory_name(atom.name)
+        if name is None:
+            return None
+        sign = getattr(atom, "sign", Sign.NoSign)
+        if name == "del":
+            if not negation and not self._constraint:
+                raise RuntimeError(f"dynamic formulas not supported in this context: {str_location(atom.location)}")
+            loc = atom.name.location
+            return atom.update(lib, name=TermFunction(lib, loc, "del", [ArgumentTuple(lib, [time_term(lib, loc)])]))
+        if name == "tel":
+            if self._head:
+                literal, rules = self._head_transformer.transform(atom)
+                self._aux_rules.extend(rules)
+                return HeadSimpleLiteral(lib, literal)
+            if not negation and not self._constraint:
+                raise RuntimeError(f"temporal formulas not supported in this context: {str_location(atom.location)}")
+            elements = []
+            for element in atom.elements:
+                if len(element.tuple) != 1:
+                    raise RuntimeError(f"invalid temporal formula: {str_location(atom.location)}")
+                elements.append(element.update(lib, condition=[self(lit) for lit in element.condition]))
+            term = self._term_transformer(atom.name, False, True, True, self._max_shift)
+            return atom.update(lib, name=term, elements=elements)
+        if name in ("initial", "final", "true", "false"):
+            return self._replace_theory_atom(atom, sign, name)
+        return None
 
-    def visit_Program(self, prg):
+    @visit.register
+    def _(self, atom: BodyTheoryAtom):
+        negation = self._negation
+        try:
+            self._negation = atom.sign != Sign.NoSign
+            return self._visit_theory_atom(atom, self._negation)
+        finally:
+            self._negation = negation
+
+    @visit.register
+    def _(self, atom: HeadTheoryAtom):
+        return self._visit_theory_atom(atom, self._negation)
+
+    @visit.register
+    def _(self, prg: StatementProgram):
         """
-        Adds the time parameter to the given program given directive.
+        Adds the time parameters to the given program directive.
 
         Furthermore, the final program part is turned into an always program
-        part and the __final flag set accordingly.
+        part and the base part into an initial part.
         """
-        self.__final = prg.name == "final"
-        if self.__final:
-            prg.name = "always"
-        if prg.name == "base":
-            prg.name = "initial"
-        prg.parameters.append(_ast.Id(prg.location, _tf.g_time_parameter_name))
-        prg.parameters.append(_ast.Id(prg.location, _tf.g_time_parameter_name_alt))
-        self.__part = prg.name
-        return prg
+        name = prg.name
+        self._final = name == "final"
+        if name == "final":
+            name = "always"
+        elif name == "base":
+            name = "initial"
+        self._part = name
+        arguments = [*prg.arguments, g_time_parameter_name, g_time_parameter_name_alt]
+        return prg.update(self.lib, name=name, arguments=arguments)
 
-    def visit_ShowSignature(self, sig):
+    def _visit_signature(self, sig):
         """
-        Adjusts the arity of show predicate statements.
+        Adjusts the arity of signatures.
 
         For example `#show p/2` becomes `#show p/3` because all occurrences of
         atoms over `p` are extended with a time parameter.
         """
-        sig.arity += 1
-        return sig
+        return sig.update(self.lib, arity=sig.arity + 1)
 
-    def visit_ProjectSignature(self, sig):
+    visit.register(StatementShowSignature, _visit_signature)
+    visit.register(StatementProjectSignature, _visit_signature)
+    visit.register(StatementDefined, _visit_signature)
+
+    def _visit_atom_statement(self, stm):
         """
-        Adjusts the arity of project predicate statements.
-
-        See visit_ShowSignature.
+        Adds time parameters to atoms in external, projection, and heuristic
+        directives.
         """
-        sig.arity += 1
-        return sig
+        return stm.update(self.lib, atom=self._atom(stm.atom), body=[self(lit) for lit in stm.body])
 
-    def visit_Input(self, sig):
-        """
-        Adjusts the arity of input predicate statements.
-
-        See visit_ShowSignature.
-        """
-        sig.arity += 1
-        return sig
-
-
-
+    visit.register(StatementExternal, _visit_atom_statement)
+    visit.register(StatementProject, _visit_atom_statement)
+    visit.register(StatementHeuristic, _visit_atom_statement)

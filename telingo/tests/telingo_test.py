@@ -1,31 +1,37 @@
 import unittest
-import sys
-import clingo
-import telingo
-import telingo.transformers as transformers
-from clingo.ast import ProgramBuilder
 
-def parse_model(m, s, dual):
+from clingo.ast import Program
+from clingo.control import Control
+from clingo.core import Library
+from clingo.symbol import Function, Number
+
+import telingo
+from telingo import transformers
+
+
+def parse_model(lib, m, s, dual):
     ret = []
     for sym in m.symbols(shown=True):
         if not sym.name.startswith("__"):
             ret.append(sym)
     if dual:
-        def flip(sym): return clingo.Function(
-            sym.name, sym.arguments[:-1] + [clingo.Number(s - sym.arguments[-1].number)], sym.positive)
+        def flip(sym):
+            return Function(lib, sym.name, [*sym.arguments[:-1], Number(lib, s - sym.arguments[-1].number)],
+                            sym.is_positive)
         ret = [flip(sym) for sym in ret]
     return list(map(str, sorted(ret)))
 
 
 def solve(s, imin=0, dual=False, always=True):
     r = []
-    imax = 20
-    prg = clingo.Control(['0'], message_limit=0)
-    with ProgramBuilder(prg) as bld:
-        future_sigs, reground_parts = transformers.transform(
-            [("#program always. " if always else "") + s], bld.add)
-    telingo.imain(prg, future_sigs, reground_parts, lambda m,
-                  s: r.append(parse_model(m, s, dual)), imax=20, imin=imin)
+    lib = Library(message_limit=0)
+    ctl = Control(lib, ['0'])
+    prg = Program(lib)
+    future_sigs, reground_parts = transformers.transform(
+        lib, [("#program always. " if always else "") + s], prg.add)
+    ctl.join(prg)
+    telingo.imain(lib, ctl, future_sigs, reground_parts,
+                  lambda m, s: r.append(parse_model(lib, m, s, dual)), imax=20, imin=imin)
     return sorted(r)
 
 
@@ -459,3 +465,71 @@ class TestMain(unittest.TestCase):
         self.assertEqual(solve("&tel { 2 >: a }. &tel { >* b }.", always=False, imin=3),
                          [['a(2)', 'b(0)', 'b(1)', 'b(2)'], ['b(0)'], ['b(0)', 'b(1)']
                           ])
+
+    def test_theory_terms(self):
+        self.assertEqual(solve("#program initial. :- not &tel{ p(-1) }. p(-1)."), [['p(-1,0)']])
+        self.assertEqual(solve("#program initial. :- not &tel{ -p(1) }. -p(1)."), [['-p(1,0)']])
+        self.assertEqual(solve("#program initial. :- not &tel{ p(3-1) }. p(2)."), [['p(2,0)']])
+        self.assertEqual(solve("#program initial. :- not &tel{ p(-(1+2)) }. p(-3)."), [['p(-3,0)']])
+        self.assertEqual(solve("#program initial. :- not &tel{ p(1+2,(a,b),-q) }. p(3,(a,b),-q)."),
+                         [['p(3,(a,b),-q,0)']])
+        self.assertEqual(solve("#program initial. &tel{ 0 > a }. {a}."), [['a(0)']])
+        self.assertEqual(solve("#program initial. &tel{ &true ; &false }."), [[]])
+        self.assertRaisesRegex(RuntimeError, "invalid symbol", solve, "#program initial. :- not &tel{ p({1}) }.")
+        self.assertRaisesRegex(RuntimeError, "invalid symbol", solve, "#program initial. :- not &tel{ p(a>b) }.")
+        self.assertRaisesRegex(RuntimeError, "unknown identifier", solve, "#program initial. :- not &tel{ &foo }.")
+        self.assertRaisesRegex(RuntimeError, "unknown identifier", solve, "#program initial. :- not &del{ &foo }.")
+        self.assertRaisesRegex(RuntimeError, "non-negative number expected", solve,
+                               "#program initial. :- not &tel{ (1-2) > p }.")
+        self.assertRaisesRegex(RuntimeError, "non-negative number expected", solve,
+                               "#program initial. &tel{ (1-2) > p }.")
+
+    def test_dynamic_constants(self):
+        self.assertEqual(solve("#program initial. :- not &del{ &true .>* &final }. q'."), [['q(1)']])
+        self.assertEqual(solve("#program initial. :- not &del{ &true .>? &final }. q'."), [['q(1)']])
+        self.assertEqual(solve("#program initial. :- not &del{ &false }."), [])
+
+
+def run(s, **kwargs):
+    """
+    Run the incremental solving loop and return the number of grounding calls
+    together with the horizons of the models found.
+    """
+    lib = Library(message_limit=0)
+    ctl = Control(lib, ['0'])
+    prg = Program(lib)
+    future_sigs, reground_parts = transformers.transform(lib, [s], prg.add)
+    ctl.join(prg)
+    calls = []
+
+    class Counting:
+        def __getattr__(self, name):
+            return getattr(ctl, name)
+
+        def ground(self, parts):
+            calls.append(parts)
+            ctl.ground(parts)
+
+    models = []
+    telingo.imain(lib, Counting(), future_sigs, reground_parts, lambda m, h: models.append(h), **kwargs)
+    return len(calls), models
+
+
+class TestOptions(unittest.TestCase):
+
+    def test_imin(self):
+        self.assertEqual(run("p."), (1, [0]))
+        self.assertEqual(run("p.", imin=3), (3, [0, 1, 2]))
+
+    def test_imax(self):
+        self.assertEqual(run("#program final. :- not p. #program dynamic. p :- 'q. #program initial. q.", imax=1), (1, []))
+        self.assertEqual(run("#program always. :- &final.", imax=4), (4, []))
+        self.assertEqual(run("#program dynamic. :- 'p. #program initial. p.", imax=0), (0, []))
+
+    def test_istop(self):
+        self.assertEqual(run("p.", istop="UNSAT", imax=3), (3, [0, 1, 2]))
+        self.assertEqual(run("#program dynamic. :- 'p. #program initial. p.", istop="UNSAT", imax=5), (2, [0]))
+        self.assertEqual(run("p.", istop="UNKNOWN", imax=2), (2, [0, 1]))
+
+    def test_on_model(self):
+        self.assertEqual(run("#program final. :- not p. #program dynamic. p :- 'q. #program initial. q."), (2, [1]))

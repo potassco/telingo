@@ -1,30 +1,28 @@
 import unittest
-import sys
-import clingo
-import clingo.ast as ast
-import telingo
-from numbers import Number
+
+from clingo.ast import Program
+from clingo.control import Control
+from clingo.core import Library
+from clingo.symbol import Number
+
 from telingo import transformers as tf
 from telingo.theory import head as hd
-from clingo.ast import ProgramBuilder
-
-def create_formula(atom):
-    clause = []
-    for x in atom.elements:
-        clause.append(hd.create_formula(x.terms[0], lambda y: y))
-    return clause
 
 
 def theory_atoms(s):
-    ctl = clingo.Control()
-    with ProgramBuilder(ctl) as bld:
-        tf.transform([s], bld.add)
-    ctl.ground([("initial", [clingo.Number(0), clingo.Number(0)]), ("always", [clingo.Number(0), clingo.Number(0)])])
+    lib = Library()
+    ctl = Control(lib)
+    prg = Program(lib)
+    tf.transform(lib, [s], prg.add)
+    ctl.join(prg)
+    zero = Number(lib, 0)
+    ctl.ground([("initial", [zero, zero]), ("always", [zero, zero])])
     ret = []
-    for x in ctl.theory_atoms:
-        ret.append(str(hd.translate_formula(x, lambda y: y)))
+    for x in ctl.base.theory:
+        ret.append(str(hd.translate_formula(lib, x, lambda y: y)))
     ret.sort()
     return ret
+
 
 class TestTheoryHead(unittest.TestCase):
     def test_transform(self):

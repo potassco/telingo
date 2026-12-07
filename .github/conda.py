@@ -44,12 +44,12 @@ def run():
         channels = ['potassco/label/dev', 'potassco']
 
     version = None
-    with open('setup.py') as fh:
+    version_path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), NAME, '__init__.py')
+    with open(version_path, encoding='utf-8') as fh:
         for line in fh:
-            m = match(r'''[ ]*version[ ]*=[ ]*['"]([0-9]+\.[0-9]+\.[0-9]+)(\.post[0-9]+)?['"]''', line)
+            m = match(r'''__version__[ ]*=[ ]*['"]([0-9]+\.[0-9]+\.[0-9]+)(\.post[0-9]+)?['"]''', line)
             if m is not None:
                 version = m.group(1)
-    assert version is not None
     assert version is not None
     build_number = get_build_number(channels, version)
 
