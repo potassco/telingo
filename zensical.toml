@@ -1,8 +1,8 @@
 [project]
 site_name = "telingo"
-site_url = "https://potassco.org/telingo/docs/"
+site_url = "https://docs.potassco.org/telingo/"
 site_description = "A solver for temporal answer set programs."
-site_dir = "site/docs"
+site_dir = "site"
 repo_name = "potassco/telingo"
 repo_url = "https://github.com/potassco/telingo"
 copyright = "Copyright &copy; 2017-2026 Potassco"

@@ -31,7 +31,7 @@ dependencies = ["clingo>=6"]
 
 [project.urls]
 Homepage = "https://potassco.org/telingo/"
-Documentation = "https://potassco.org/telingo/docs/"
+Documentation = "https://docs.potassco.org/telingo/"
 Repository = "https://github.com/potassco/telingo"
 Issues = "https://github.com/potassco/telingo/issues"
 

@@ -48,4 +48,4 @@ See [CONTRIBUTING.md](CONTRIBUTING.md), [DEVELOPMENT.md](DEVELOPMENT.md), and
 [DEPLOYMENT.md](DEPLOYMENT.md).
 
 [clingo]: https://potassco.org/clingo/
-[documentation]: https://potassco.org/telingo/docs/
+[documentation]: https://docs.potassco.org/telingo/
