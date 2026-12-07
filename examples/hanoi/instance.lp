@@ -6,5 +6,3 @@ init_on(1..n,a).
 goal_on(1..n,c).
 
 on(D,P) :- init_on(D,P).
-
-

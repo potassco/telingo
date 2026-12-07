@@ -1,81 +1,76 @@
 """
-This module is responsible for visiting and rewriting a programs AST to account
-for temporal operators.
+Rewriting of temporal programs into incremental ASP programs.
 
-Handling of normal atoms
-========================
-The temporal program
+Each atom gets an additional time parameter and program parts get the two
+parameters `__t` and `__u`, where `__t` is the current time step. The examples
+below omit the program directives and auxiliary statements added by
+[transform][telingo.transformers.transform].
 
-  p :- q.
+Atoms in the current state are evaluated at the current time step:
+
+```
+p :- q.  =>  p(__t) :- q(__t).
+```
+
+Atoms in the past refer to previous time steps:
+
+```
+p :- 'q.  =>  p(__t) :- q(__t+(-1)).
+```
+
+Atoms in the future in normal rule heads are replaced by auxiliary atoms:
+
+```
+p'.  =>  __future_p(1,__t+1).
+```
+
+together with the rule
+
+```
+#program always(__t,__u).
+p(__t) :- __future_p(1,__t).
+```
+
+and the future signature `("__future_p", 2, True)`, whose atoms referring to
+time steps after the horizon have to be assumed false.
+
+Constraints referring to the future are moved into two additional program
+parts:
+
+```
+#program always. :- p''.
+```
 
 becomes
 
-  p(t) :- q(t).
+```
+#program always_0_1(__t,__u).
+ :- p(__t+2); __final(__u).
+#program always_2(__t,__u).
+ :- p(__t+2).
+```
 
-Handling of past atoms in the body
-==================================
-The temporal program
+The first part has to be regrounded for the time steps `__t-1` and `__t-2`
+while the second part is grounded once the constraint no longer refers past
+the horizon:
 
-  p :- 'q.
-
-becomes
-
-  p(t) :- q(t-1).
-
-Handling of future atoms in the head
-====================================
-The temporal program
-
-  p'.
-
-referring to the future in a normal rule head is rewritten into the following
-ASP program:
-
-  f_p(1,t+1).
-
-with auxiliary rules
-
-  #program always(t).
-  p(t) :- f_p(1,t).
-
-and future signatures [('f_p', 2, True)] whose atoms have to be set to False if
-referring to the future.
-
-Handling of constraints referring to the future
-===============================================
-The temporal program
-
-  :- p''.
-
-is rewritten into
-
-  #program always(t).
-  #program always_0_1(t,u).
-  :- p((t+2)); __final(u).
-  #program always_2(t,u).
-  :- p((t+2)).
-
-where the constraint is removed from the always part and put into two
-additional program parts which have to be grounded for time points t, t-1, and
-t-2 as given by the last return value:
-
-  [('always', 'always_0_1', range(0, 2)),
-   ('always', 'always_2',   range(2, 3))]
-
-Functions:
-transform -- transforms telingo programs into incremental ASP
+```
+[("always", "always_0_1", range(0, 2)), ("always", "always_2", range(2, 3))]
+```
 """
 
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from textwrap import dedent
+from typing import TypeAlias
 
 from clingo.ast import parse_string
 from clingo.ast.body import BodySimpleLiteral
 from clingo.ast.head import HeadSimpleLiteral
 from clingo.ast.literals import LiteralSymbolic, Sign
-from clingo.ast.statements import StatementProgram, StatementRule, StatementShowSignature
+from clingo.ast.statements import Statement, StatementProgram, StatementRule, StatementShowSignature, StatementTheory
 from clingo.ast.terms import (
     ArgumentTuple,
+    Term,
     TermFunction,
     TermSymbolic,
     TermUnaryOperation,
@@ -85,7 +80,8 @@ from clingo.ast.terms import (
 from clingo.core import Library
 from clingo.symbol import Number
 
-from .program import ProgramTransformer
+from .program import ConstraintParts, ProgramTransformer
+from .term import FuturePredicate
 from .transformer import (
     external,
     g_future_prefix,
@@ -96,7 +92,15 @@ from .transformer import (
     time_term,
 )
 
-__all__ = ["transform"]
+__all__ = ["FutureSignature", "ProgramPart", "transform"]
+
+FutureSignature: TypeAlias = tuple[str, int, bool]
+"""The name, arity, and sign of a predicate referring to the future."""
+ProgramPart: TypeAlias = tuple[str, str, range]
+"""
+A program part to ground given by its root part, name, and the range of time
+steps it has to be grounded for relative to the current horizon.
+"""
 
 THEORY = dedent("""\
     #theory tel {
@@ -172,42 +176,45 @@ THEORY = dedent("""\
     """)
 
 
-def transform(lib: Library, inputs: Iterable[str], callback: Callable) -> tuple[list, list]:
+def transform(
+    lib: Library, inputs: Iterable[str], callback: Callable[[Statement], object]
+) -> tuple[list[FutureSignature], list[ProgramPart]]:
     """
-    Transforms the given temporal programs in string form into an ASP program.
+    Transform the given temporal programs into an incremental ASP program.
 
-    Returns the future predicates whose atoms have to be set to false if
-    referring to the future, and program parts that have to be regrounded if
-    there are constraints referring to the future.
+    Args:
+        lib: The library to store symbols in.
+        inputs: The temporal programs in string form.
+        callback: Callback receiving the rewritten statements.
 
-    Arguments:
-    lib      -- The library to store symbols in.
-    inputs   -- The list of inputs.
-    callback -- Callback for rewritten statements.
+    Returns:
+        The signatures of future predicates whose atoms have to be assumed
+        false if they refer to time steps after the horizon, and the program
+        parts to ground in each step.
     """
     loc = make_location(lib)
-    future_predicates = set()
-    constraint_parts = {}
+    future_predicates: set[FuturePredicate] = set()
+    constraint_parts: ConstraintParts = {}
     time = time_term(lib, loc)
     params = [g_time_parameter_name, g_time_parameter_name_alt]
 
-    def program(name):
+    def program(name: str) -> None:
         callback(StatementProgram(lib, loc, name, params))
 
-    def literal(atom):
+    def literal(atom: Term) -> LiteralSymbolic:
         return LiteralSymbolic(lib, loc, Sign.NoSign, atom)
 
-    def function(name, arguments):
+    def function(name: str, arguments: Sequence[Term]) -> TermFunction:
         return TermFunction(lib, loc, name, [ArgumentTuple(lib, arguments)])
 
     # apply transformer to program
-    aux_rules = []
+    aux_rules: list[Statement] = []
     transformer = ProgramTransformer(lib, future_predicates, constraint_parts, aux_rules)
 
-    def append(stm):
-        stm = transformer.transform(stm)
-        if stm is not None:
-            callback(stm)
+    def append(stm: Statement) -> None:
+        ret = transformer.transform(stm)
+        if ret is not None:
+            callback(ret)
 
     for i in inputs:
         parse_string(lib, i, append)
@@ -217,24 +224,27 @@ def transform(lib: Library, inputs: Iterable[str], callback: Callable) -> tuple[
             callback(rule)
 
     # add auxiliary rules for future predicates
-    future_sigs = []
+    future_sigs: list[FutureSignature] = []
     if future_predicates:
         program("always")
         for name, arity, positive, shift in sorted(future_predicates):
             variables = [TermVariable(lib, loc, f"{g_variable_prefix}{i}") for i in range(arity)]
             s = TermSymbolic(lib, loc, Number(lib, shift))
 
-            def add_sign(atom):
-                return atom if positive else TermUnaryOperation(lib, loc, UnaryOperator.Minus, atom)
-
-            p_current = add_sign(function(name, [*variables, time]))
-            f_current = add_sign(function(g_future_prefix + name, [*variables, s, time]))
-            callback(StatementRule(lib, loc, HeadSimpleLiteral(lib, literal(p_current)),
-                                   [BodySimpleLiteral(lib, literal(f_current))]))
+            p_current: Term = function(name, [*variables, time])
+            f_current: Term = function(g_future_prefix + name, [*variables, s, time])
+            if not positive:
+                p_current = TermUnaryOperation(lib, loc, UnaryOperator.Minus, p_current)
+                f_current = TermUnaryOperation(lib, loc, UnaryOperator.Minus, f_current)
+            callback(
+                StatementRule(
+                    lib, loc, HeadSimpleLiteral(lib, literal(p_current)), [BodySimpleLiteral(lib, literal(f_current))]
+                )
+            )
             future_sigs.append((g_future_prefix + name, arity + 2, positive))
 
     # gather rules for constraints referring to the future
-    reground_parts = []
+    reground_parts: list[ProgramPart] = []
     for (name, shift), rules in constraint_parts.items():
         assert shift > 0
         # parts to be regrounded
@@ -265,10 +275,10 @@ def transform(lib: Library, inputs: Iterable[str], callback: Callable) -> tuple[
     for name, arity, positive in sorted(hidden):
         callback(StatementShowSignature(lib, loc, name, arity, not positive, False))
 
-    def no_program(stm):
-        if not isinstance(stm, StatementProgram):
+    def theory(stm: Statement) -> None:
+        if isinstance(stm, StatementTheory):
             callback(stm)
 
-    parse_string(lib, THEORY, no_program)
+    parse_string(lib, THEORY, theory)
 
     return future_sigs, reground_parts

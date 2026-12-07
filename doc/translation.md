@@ -9,25 +9,29 @@ the rules but a Tseitin translation would also be possible.
 
 The program
 
-    #program initial.
+```
+#program initial.
 
-    &tel { n > a }.
+&tel { n > a }.
+```
 
 is classically equivalent to
 
-    #program always.
-    % &tel { (a                     | n - __t + s != 0) &
-             (~ ~ (n - __t + s) > a | n - __t + s <= 0) &
-             (~ ~ (__t - s - n) < a | n - __t + s >= 0) }.
-    % where s is the step at which the constraint was grounded (zero here for
-    % the initial situation) and n is some integer (or term) and __t is the step
-    % counter (the counters and step numbers could also be provided by a
-    % predicates)
-    % which is strongly equivalent to
+```
+#program always.
+% &tel { (a                     | n - __t + s != 0) &
+         (~ ~ (n - __t + s) > a | n - __t + s <= 0) &
+         (~ ~ (__t - s - n) < a | n - __t + s >= 0) }.
+% where s is the step at which the constraint was grounded (zero here for
+% the initial situation) and n is some integer (or term) and __t is the step
+% counter (the counters and step numbers could also be provided by a
+% predicates)
+% which is strongly equivalent to
 
-    a :- n - __t + s == 0.
-      :- not &tel { (n - __t + s) > a }, n - __t + s > 0.
-      :- not &tel { (__t - s - n) < a }, n - __t + s < 0.
+a :- n - __t + s == 0.
+  :- not &tel { (n - __t + s) > a }, n - __t + s > 0.
+  :- not &tel { (__t - s - n) < a }, n - __t + s < 0.
+```
 
 preveserving the derivation for `a`.
 
@@ -45,64 +49,78 @@ below.
 
 The program
 
-    #program initial.
-    &tel { >? (a & b) }.
+```
+#program initial.
+&tel { >? (a & b) }.
+```
 
 is equivalent to
 
-    #program dynamic.
-    c :- 'c.
-    c :- 'a, 'b.
+```
+#program dynamic.
+c :- 'c.
+c :- 'a, 'b.
 
-    #program always.
-    % &tel { ~ ~ c | a | ~ ~ > >? (a & b) }.
-    % which is strongly equivalent to
+#program always.
+% &tel { ~ ~ c | a | ~ ~ > >? (a & b) }.
+% which is strongly equivalent to
 
-    b :- not c, not &tel { > >? (a & b) }.
+b :- not c, not &tel { > >? (a & b) }.
+```
 
 ## until
 
 The program
 
-    #program initial.
-    &tel { a >? b }.
+```
+#program initial.
+&tel { a >? b }.
+```
 
 is unpacked for three steps to see where this is going:
 
-    &tel { b0 | (a0 & (b1 | (a1 & (b2 | (a2 & > (a >? b)))))) }.
+```
+&tel { b0 | (a0 & (b1 | (a1 & (b2 | (a2 & > (a >? b)))))) }.
 
-    &tel { b0 | a0 }.
-    &tel { b0 | b1 | a1 }.
-    &tel { b0 | b1 | b2 | a2 }.
-    &tel { b0 | b1 | b2 | > (a >? b) }.
+&tel { b0 | a0 }.
+&tel { b0 | b1 | a1 }.
+&tel { b0 | b1 | b2 | a2 }.
+&tel { b0 | b1 | b2 | > (a >? b) }.
+```
 
 The following program is equivalent to the above:
 
-    #program dynamic.
-    c :- 'c.
-    c :- 'b.
+```
+#program dynamic.
+c :- 'c.
+c :- 'b.
 
-    #program always.
-    % &tel { ~ ~ c | b | (a & ~ ~ > (a >? b) ) }.
-    % which is strongly equivalent to
+#program always.
+% &tel { ~ ~ c | b | (a & ~ ~ > (a >? b) ) }.
+% which is strongly equivalent to
 
-    b | a :- not c.
-    b     :- not c, not &tel { > (a >? b) }.
+b | a :- not c.
+b     :- not c, not &tel { > (a >? b) }.
+```
 
 ## always
 
 The program
 
-    #program initial.
-    &tel { >* (a | b) }.
+```
+#program initial.
+&tel { >* (a | b) }.
+```
 
 is (strongly) equivalent to
 
-    #program always.
-    % &tel { a | b }.
-    % which is strongly equivalent to
+```
+#program always.
+% &tel { a | b }.
+% which is strongly equivalent to
 
-    a | b.
+a | b.
+```
 
 The simplest operator of all. Shifting is only necessary for disjunctions. Even
 strong equivalence is preserved here.
@@ -111,30 +129,36 @@ strong equivalence is preserved here.
 
 The program
 
-    #program initial.
-    &tel { a >* b }.
+```
+#program initial.
+&tel { a >* b }.
+```
 
 is unpacked for three steps to see where this is going:
 
-    &tel { b0 & (a0 | (b1 & (a1 | (b2 & (a2 | > (a >* b)))))) }.
+```
+&tel { b0 & (a0 | (b1 & (a1 | (b2 & (a2 | > (a >* b)))))) }.
 
-    &tel { b0 }.
-    &tel { a0 | b1 }.
-    &tel { a0 | a1 | b2 }.
-    &tel { a0 | a1 | a2 | > (a >* b) }.
+&tel { b0 }.
+&tel { a0 | b1 }.
+&tel { a0 | a1 | b2 }.
+&tel { a0 | a1 | a2 | > (a >* b) }.
+```
 
 The following program again starts at step zero:
 
-    #program dynamic.
-    c :- 'c.
-    c :- 'a.
+```
+#program dynamic.
+c :- 'c.
+c :- 'a.
 
-    #program always.
-    % &tel { ~ ~ c | (b & (a | ~ ~ > (a >* b))) }.
-    % which is strongly equivalent to
+#program always.
+% &tel { ~ ~ c | (b & (a | ~ ~ > (a >* b))) }.
+% which is strongly equivalent to
 
-    b :- not c.
-    a :- not c, not &tel { > (a >* b) }.
+b :- not c.
+a :- not c, not &tel { > (a >* b) }.
+```
 
 # Second Try
 
@@ -149,39 +173,48 @@ in a rule head.
 
 For example, for
 
-    > (a & >* b) & c :- B.
+```
+> (a & >* b) & c :- B.
+```
 
 we obtain the ranges
 
-    a: [1,2)
-    b: [1,*)
-    c: [0,1)
+```
+a: [1,2)
+b: [1,*)
+c: [0,1)
+```
 
 We can then generate a program to instantiate the necessary domains for
 grounding without providing a translation for the `&tel` atom yet. Given the
 auxiliary program
 
-    #program initial.
-    s(0).
-    #program dynamic.
-    s(S) :- s(S-1).
-    #program always.
-    #external go. % ground only atom that never becomes true
-
+```
+#program initial.
+s(0).
+#program dynamic.
+s(S) :- s(S-1).
+#program always.
+#external go. % ground only atom that never becomes true
+```
 
 we write
 
-    #program always.
-    H(T) :- 'H(T).
+```
+#program always.
+H(T) :- 'H(T).
 
-    { a } :- go, H(T), s(S), S+1 <= T, T < S+2.
-    { b } :- go, H(T), s(S), S+1 <= T.
-    { c } :- go, H(T), s(S), S   <= T, T < S+1.
+{ a } :- go, H(T), s(S), S+1 <= T, T < S+2.
+{ b } :- go, H(T), s(S), S+1 <= T.
+{ c } :- go, H(T), s(S), S   <= T, T < S+1.
+```
 
 where we obtain `H` by rewriting the original rule into
 
-    H(T) :- B, s(T).
-    > (a & >* b) & c :- H(T).
+```
+H(T) :- B, s(T).
+> (a & >* b) & c :- H(T).
+```
 
 Note that it does not matter in which part the original rule occurs. Using the
 auxiliary predicate `s/1` and the ranges we only instantiate the necessary

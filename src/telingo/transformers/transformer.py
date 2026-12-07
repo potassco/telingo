@@ -1,14 +1,18 @@
 """
-Basic infrastructure to traverse and rewrite clingo ASTs, as well as constants
-and helpers used during translation.
+Basic infrastructure to traverse and rewrite clingo ASTs.
+
+Also provides constants and helpers used during translation.
 """
 
+from collections.abc import Sequence
 from functools import singledispatchmethod
+from typing import Any
 
+from clingo.ast.body import BodyLiteral
 from clingo.ast.head import HeadDisjunction, HeadSimpleLiteral
 from clingo.ast.literals import LiteralBoolean, LiteralSymbolic, Sign
-from clingo.ast.statements import StatementExternal, StatementRule
-from clingo.ast.terms import TermSymbolic
+from clingo.ast.statements import Statement, StatementExternal, StatementRule
+from clingo.ast.terms import Term, TermSymbolic
 from clingo.core import Library, Location, Position
 from clingo.symbol import Function
 
@@ -67,7 +71,7 @@ def time_term(lib: Library, loc: Location, name: str = g_time_parameter_name) ->
     return TermSymbolic(lib, loc, Function(lib, name))
 
 
-def is_constraint(stm) -> bool:
+def is_constraint(stm: Statement) -> bool:
     """
     Check if the given statement is a constraint.
 
@@ -80,7 +84,7 @@ def is_constraint(stm) -> bool:
     return (isinstance(lit, LiteralBoolean) and not lit.value) or lit.sign != Sign.NoSign
 
 
-def is_normal(stm) -> bool:
+def is_normal(stm: Statement) -> bool:
     """
     Check if the given statement is a normal rule.
     """
@@ -92,7 +96,7 @@ def is_normal(stm) -> bool:
     )
 
 
-def is_disjunction(stm) -> bool:
+def is_disjunction(stm: Statement) -> bool:
     """
     Check if the given statement is a disjunctive rule.
 
@@ -101,10 +105,9 @@ def is_disjunction(stm) -> bool:
     return isinstance(stm, StatementRule) and isinstance(stm.head, HeadDisjunction)
 
 
-def external(lib: Library, loc: Location, atom, body) -> StatementExternal:
+def external(lib: Library, loc: Location, atom: Term, body: Sequence[BodyLiteral]) -> StatementExternal:
     """
-    Create an external directive for the given atom (a term) that is false by
-    default.
+    Create an external directive that is false by default.
     """
     return StatementExternal(lib, loc, atom, body, TermSymbolic(lib, loc, Function(lib, "false")))
 
@@ -120,23 +123,26 @@ class Transformer:
     resulting node.
     """
 
-    def __init__(self, lib: Library):
+    def __init__(self, lib: Library) -> None:
+        """
+        Create a transformer storing nodes in the given library.
+        """
         self.lib = lib
 
-    def fallback(self, node, *args, **kwargs):
+    def fallback(self, node: Any, *args: Any, **kwargs: Any) -> Any:
         """
         Transform the children of the given node.
         """
         return node.transform(self.lib, self.visit, *args, **kwargs)
 
     @singledispatchmethod
-    def visit(self, node, *args, **kwargs):
+    def visit(self, node: Any, *args: Any, **kwargs: Any) -> Any:
         """
         Visit the given node.
         """
         return self.fallback(node, *args, **kwargs)
 
-    def __call__(self, node, *args, **kwargs):
+    def __call__(self, node: Any, *args: Any, **kwargs: Any) -> Any:
         """
         Transform the given node returning the (possibly unchanged) node.
         """

@@ -12,6 +12,7 @@ from .head import translate_formula
 
 __all__ = ["Theory"]
 
+
 class Theory:
     """
     Class holding a set of formulas.
@@ -28,6 +29,7 @@ class Theory:
     __todo          -- List of formulas to translate.
     __false_literal -- A literal that is false used during translation.
     """
+
     def __init__(self, lib: Library):
         """
         Initializes an empty theory.

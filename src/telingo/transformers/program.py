@@ -3,6 +3,7 @@ Transformation of temporal programs into incremental programs.
 """
 
 from functools import singledispatchmethod
+from typing import Any, TypeAlias
 
 from clingo.ast.aggregates import SetAggregateElement
 from clingo.ast.body import BodyAggregate, BodyConditionalLiteral, BodySetAggregate, BodySimpleLiteral, BodyTheoryAtom
@@ -10,6 +11,7 @@ from clingo.ast.head import HeadAggregateElement, HeadConditionalLiteral, HeadSi
 from clingo.ast.literals import LiteralBoolean, LiteralComparison, LiteralSymbolic, Sign
 from clingo.ast.statements import (
     OptimizeElement,
+    Statement,
     StatementDefined,
     StatementEdge,
     StatementExternal,
@@ -23,12 +25,12 @@ from clingo.ast.statements import (
     StatementShowSignature,
     StatementWeakConstraint,
 )
-from clingo.ast.terms import ArgumentTuple, TermFunction, TermSymbolic
+from clingo.ast.terms import ArgumentTuple, Term, TermFunction, TermSymbolic
 from clingo.core import Library, Location
 from clingo.symbol import SymbolType
 
 from .head import HeadTransformer
-from .term import TermTransformer
+from .term import FuturePredicate, TermTransformer
 from .transformer import (
     Transformer,
     g_time_parameter_name,
@@ -39,7 +41,13 @@ from .transformer import (
     time_term,
 )
 
-__all__ = ["ProgramTransformer"]
+__all__ = ["ConstraintParts", "ProgramTransformer"]
+
+ConstraintParts: TypeAlias = dict[tuple[str, int], list[tuple[Statement, Statement]]]
+"""
+Maps program parts and the number of steps their constraints look into the
+future to pairs of the transformed and the original constraint.
+"""
 
 _BODY_STATEMENTS = (
     StatementRule,
@@ -52,7 +60,7 @@ _BODY_STATEMENTS = (
 )
 
 
-def _theory_name(term) -> str | None:
+def _theory_name(term: Term) -> str | None:
     """
     Return the name of a theory atom if it has no arguments.
     """
@@ -69,35 +77,43 @@ class ProgramTransformer(Transformer):
     Rewrites all temporal operators in a logic program.
 
     Statements should be passed one after the other to `transform`.
-
-    Members:
-    _final            -- Final rules are put into the always program part and
-                         the __final atom put into their body. This flag
-                         indicates that the __final atom has to be appended.
-    _head             -- Indicates that the head of a rule is being visited.
-    _constraint       -- Whether the current statement is a constraint.
-    _negation         -- Whether the child nodes are in the scope of a
-                         negation.
-    _normal           -- Whether the current statement is a normal rule.
-    _max_shift        -- The maximum number of steps a rule looks into the
-                         future. Determines window to reground constraints.
-                         Stored as a list with one integer element to allow
-                         passing by reference.
-    _part             -- The name of the current program part.
-    _constraint_parts -- Parts that have to be regrounded because of
-                         constraints referring to the future.
-    _aux_rules        -- Auxiliary always quantified rules added during
-                         translation.
     """
 
-    def __init__(self, lib: Library, future_predicates: set, constraint_parts: dict, aux_rules: list):
+    def __init__(
+        self,
+        lib: Library,
+        future_predicates: set[FuturePredicate],
+        constraint_parts: ConstraintParts,
+        aux_rules: list[Statement],
+    ) -> None:
+        """
+        Create a program transformer.
+
+        Args:
+            lib: The library to store AST nodes in.
+            future_predicates: Set to record predicates referring to the future.
+            constraint_parts: Mapping to record constraints referring to the
+                future, which have to be regrounded.
+            aux_rules: List to record auxiliary rules that have to be added to
+                the always program part.
+        """
         super().__init__(lib)
+        # rules in the final part are put into the always part with the
+        # __final atom in their body; this flag indicates that the atom has to
+        # be appended
         self._final = False
+        # whether the head of a rule is being visited
         self._head = False
+        # whether the current statement is a constraint
         self._constraint = False
+        # whether the child nodes are in the scope of a negation
         self._negation = False
+        # whether the current statement is a normal rule
         self._normal = False
+        # the maximum number of steps a rule looks into the future (stored in
+        # a list to pass it by reference)
         self._max_shift = [0]
+        # the name of the current program part
         self._part = "initial"
         self._term_transformer = TermTransformer(lib, future_predicates)
         self._head_transformer = HeadTransformer(lib)
@@ -113,7 +129,7 @@ class ProgramTransformer(Transformer):
 
     # {{{1 helpers
 
-    def _final_literal(self, loc: Location, param=None):
+    def _final_literal(self, loc: Location, param: Term | None = None) -> LiteralSymbolic:
         """
         Create the literal `__final` or `__final(param)`.
         """
@@ -121,7 +137,7 @@ class ProgramTransformer(Transformer):
         pool = [ArgumentTuple(lib, [param])] if param is not None else []
         return LiteralSymbolic(lib, loc, Sign.NoSign, TermFunction(lib, loc, "__final", pool))
 
-    def _append_final(self, stm, param=None):
+    def _append_final(self, stm: Statement, param: Term | None = None) -> Statement:
         """
         Append the `__final` atom to the body of the given statement.
         """
@@ -134,7 +150,7 @@ class ProgramTransformer(Transformer):
             return stm.update(lib, elements=elements)
         return stm
 
-    def _atom(self, atom):
+    def _atom(self, atom: Term) -> Term:
         """
         Add a time parameter to an atom outside of a rule head or body.
         """
@@ -142,7 +158,7 @@ class ProgramTransformer(Transformer):
 
     # {{{1 entry point
 
-    def transform(self, stm):
+    def transform(self, stm: Statement) -> Statement | None:
         """
         Transform the given statement.
 
@@ -158,13 +174,16 @@ class ProgramTransformer(Transformer):
     # {{{1 visitor
 
     @singledispatchmethod
-    def visit(self, node):
+    def visit(self, node: Any) -> Any:
+        """
+        Rewrite temporal operators in the given node.
+        """
         return self.fallback(node)
 
     @visit.register
-    def _(self, rule: StatementRule):
+    def _(self, rule: StatementRule) -> StatementRule | bool:
         """
-        Sets the state flags when visiting a rule.
+        Set the state flags when visiting a rule.
 
         After that the head and body of the rule are visited in the right
         context. Returns False if the rule has been moved into a separate
@@ -181,9 +200,8 @@ class ProgramTransformer(Transformer):
             body = [self(lit) for lit in rule.body]
             rule = rule.update(lib, head=head, body=body)
             if self._max_shift[0] > 0 and not self._final:
-                last = rule
-                rule = self._append_final(rule, time_term(lib, rule.location, g_time_parameter_name_alt))
-                self._constraint_parts.setdefault((self._part, self._max_shift[0]), []).append((rule, last))
+                final = self._append_final(rule, time_term(lib, rule.location, g_time_parameter_name_alt))
+                self._constraint_parts.setdefault((self._part, self._max_shift[0]), []).append((final, rule))
                 return False
         finally:
             self._head = False
@@ -192,9 +210,9 @@ class ProgramTransformer(Transformer):
             self._normal = False
         return rule
 
-    def _visit_literal(self, literal):
+    def _visit_literal(self, literal: Any) -> Any:
         """
-        Removes the head flag for negative head literals and tracks negation.
+        Remove the head flag for negative head literals and track negation.
         """
         head, negation = self._head, self._negation
         try:
@@ -211,7 +229,7 @@ class ProgramTransformer(Transformer):
     visit.register(BodySetAggregate, _visit_literal)
 
     @visit.register
-    def _(self, literal: LiteralSymbolic):
+    def _(self, literal: LiteralSymbolic) -> LiteralSymbolic:
         """
         Rewrites the atom of the given literal appending a time parameter.
 
@@ -225,7 +243,7 @@ class ProgramTransformer(Transformer):
         atom = self._term_transformer(literal.atom, replace_future, fail_future, fail_past, self._max_shift)
         return literal.update(self.lib, atom=atom)
 
-    def _visit_conditional(self, node):
+    def _visit_conditional(self, node: Any) -> Any:
         """
         Make sure that conditions are traversed as non-head literals.
         """
@@ -244,7 +262,7 @@ class ProgramTransformer(Transformer):
     visit.register(HeadAggregateElement, _visit_conditional)
 
     @visit.register
-    def _(self, elem: OptimizeElement):
+    def _(self, elem: OptimizeElement) -> OptimizeElement | None:
         head = self._head
         try:
             self._head = False
@@ -252,10 +270,13 @@ class ProgramTransformer(Transformer):
         finally:
             self._head = head
 
-    def _replace_theory_atom(self, atom, sign: Sign, name: str):
+    def _replace_theory_atom(
+        self, atom: BodyTheoryAtom | HeadTheoryAtom, sign: Sign, name: str
+    ) -> HeadSimpleLiteral | BodySimpleLiteral:
         """
-        Replace the theory atoms `&initial`, `&final`, `&true`, and `&false`
-        by corresponding literals.
+        Replace the theory atoms `&initial`, `&final`, `&true`, and `&false`.
+
+        They are replaced by corresponding literals.
         """
         lib, loc = self.lib, atom.location
         if self._head:
@@ -267,7 +288,7 @@ class ProgramTransformer(Transformer):
             literal = LiteralBoolean(lib, loc, sign, name == "true")
         return HeadSimpleLiteral(lib, literal) if self._head else BodySimpleLiteral(lib, literal)
 
-    def _visit_theory_atom(self, atom, negation: bool):
+    def _visit_theory_atom(self, atom: BodyTheoryAtom | HeadTheoryAtom, negation: bool) -> Any:
         """
         Rewrites theory atoms related to temporal formulas.
 
@@ -287,7 +308,7 @@ class ProgramTransformer(Transformer):
             loc = atom.name.location
             return atom.update(lib, name=TermFunction(lib, loc, "del", [ArgumentTuple(lib, [time_term(lib, loc)])]))
         if name == "tel":
-            if self._head:
+            if isinstance(atom, HeadTheoryAtom):
                 literal, rules = self._head_transformer.transform(atom)
                 self._aux_rules.extend(rules)
                 return HeadSimpleLiteral(lib, literal)
@@ -305,7 +326,7 @@ class ProgramTransformer(Transformer):
         return None
 
     @visit.register
-    def _(self, atom: BodyTheoryAtom):
+    def _(self, atom: BodyTheoryAtom) -> Any:
         negation = self._negation
         try:
             self._negation = atom.sign != Sign.NoSign
@@ -314,13 +335,13 @@ class ProgramTransformer(Transformer):
             self._negation = negation
 
     @visit.register
-    def _(self, atom: HeadTheoryAtom):
+    def _(self, atom: HeadTheoryAtom) -> Any:
         return self._visit_theory_atom(atom, self._negation)
 
     @visit.register
-    def _(self, prg: StatementProgram):
+    def _(self, prg: StatementProgram) -> StatementProgram:
         """
-        Adds the time parameters to the given program directive.
+        Add the time parameters to the given program directive.
 
         Furthermore, the final program part is turned into an always program
         part and the base part into an initial part.
@@ -335,9 +356,9 @@ class ProgramTransformer(Transformer):
         arguments = [*prg.arguments, g_time_parameter_name, g_time_parameter_name_alt]
         return prg.update(self.lib, name=name, arguments=arguments)
 
-    def _visit_signature(self, sig):
+    def _visit_signature(self, sig: Any) -> Any:
         """
-        Adjusts the arity of signatures.
+        Adjust the arity of signatures.
 
         For example `#show p/2` becomes `#show p/3` because all occurrences of
         atoms over `p` are extended with a time parameter.
@@ -348,10 +369,9 @@ class ProgramTransformer(Transformer):
     visit.register(StatementProjectSignature, _visit_signature)
     visit.register(StatementDefined, _visit_signature)
 
-    def _visit_atom_statement(self, stm):
+    def _visit_atom_statement(self, stm: Any) -> Any:
         """
-        Adds time parameters to atoms in external, projection, and heuristic
-        directives.
+        Add time parameters to atoms in external, projection, and heuristic directives.
         """
         return stm.update(self.lib, atom=self._atom(stm.atom), body=[self(lit) for lit in stm.body])
 

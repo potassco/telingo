@@ -5,4 +5,6 @@ Traces".
 
 ## Example calls
 
-    telingo encoding.lp
+```
+telingo encoding.lp
+```

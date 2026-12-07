@@ -15,20 +15,22 @@ def run(prg, *args, files=()):
 
     Returns the exit code and the output.
     """
-    proc = subprocess.run([sys.executable, "-m", "telingo", "-V0", *args, *files], input=prg,
-                          capture_output=True, text=True, timeout=60, check=False)
+    proc = subprocess.run(
+        [sys.executable, "-m", "telingo", "-V0", *args, *files],
+        input=prg,
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
     return proc.returncode, proc.stdout + proc.stderr
 
 
 class TestApp(unittest.TestCase):
-
     def test_states(self):
         code, out = run("p. q'. #program always. r. #program dynamic. s :- 'p.")
         self.assertEqual(code, SAT)
-        self.assertEqual(out.splitlines(), [
-            " State 0:", "  p", "  r",
-            " State 1:", "  q", "  r", "  s",
-            "SATISFIABLE"])
+        self.assertEqual(out.splitlines(), [" State 0:", "  p", "  r", " State 1:", "  q", "  r", "  s", "SATISFIABLE"])
         self.assertNotIn("__", out)
 
     def test_empty_intermediate_state(self):

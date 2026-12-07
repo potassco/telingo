@@ -1,19 +1,22 @@
 """
-Transformation of temporal formulas in rule heads into theory atoms plus
-auxiliary rules.
+Transformation of temporal formulas in rule heads.
+
+Formulas are turned into theory atoms plus auxiliary rules.
 """
 
+from collections.abc import Iterable, Iterator, Sequence
 from functools import singledispatch, singledispatchmethod
-from numbers import Number as _NumberT
 from operator import itemgetter
+from typing import Any, ClassVar, TypeAlias, TypeGuard
 
 from clingo.ast.body import BodySimpleLiteral
 from clingo.ast.head import HeadConditionalLiteral, HeadDisjunction, HeadTheoryAtom
 from clingo.ast.literals import LiteralComparison, LiteralSymbolic, Relation, RightGuard, Sign
-from clingo.ast.statements import StatementRule
+from clingo.ast.statements import Statement, StatementRule
 from clingo.ast.terms import (
     ArgumentTuple,
     BinaryOperator,
+    Term,
     TermBinaryOperation,
     TermFunction,
     TermSymbolic,
@@ -24,6 +27,7 @@ from clingo.ast.terms import (
 )
 from clingo.ast.theory import (
     TheoryAtomElement,
+    TheoryTerm,
     TheoryTermFunction,
     TheoryTermSymbolic,
     TheoryTermTuple,
@@ -34,7 +38,7 @@ from clingo.ast.theory import (
 from clingo.core import Library, Location
 from clingo.symbol import Number, Supremum, SymbolType
 
-from .transformer import Transformer, external, g_time_parameter_name, str_location, time_term
+from .transformer import external, str_location, time_term
 
 __all__ = [
     "HeadTransformer",
@@ -52,26 +56,37 @@ g_tel_false_atom = "__false"
 g_tel_keywords = ["true", "false", "final", "initial"]
 g_tel_shift_variable = "__S"
 
+Bound: TypeAlias = int | float | Term
+"""A bound of a range of time points (`float` is used for infinity)."""
+Range: TypeAlias = tuple[Bound, Bound]
+"""A range of time points."""
 
-def _function(lib: Library, loc: Location, name: str, arguments) -> TermFunction:
+
+def _function(lib: Library, loc: Location, name: str, arguments: Sequence[Term]) -> TermFunction:
     """
     Create a function term with a single argument tuple.
     """
     return TermFunction(lib, loc, name, [ArgumentTuple(lib, arguments)])
 
 
-def _literal(lib: Library, loc: Location, atom, sign: Sign = Sign.NoSign) -> LiteralSymbolic:
+def _literal(lib: Library, loc: Location, atom: Term, sign: Sign = Sign.NoSign) -> LiteralSymbolic:
     """
     Create a symbolic literal for the given atom.
     """
     return LiteralSymbolic(lib, loc, sign, atom)
 
 
-def _is_number(term) -> bool:
+def _is_number(term: object) -> TypeGuard[TermSymbolic]:
+    """
+    Check whether the given term is a numeric symbol.
+    """
     return isinstance(term, TermSymbolic) and term.symbol.type == SymbolType.Number
 
 
-def _invalid_head(x):
+def _invalid_head(x: Any) -> RuntimeError:
+    """
+    Create an error for an invalid formula in a rule head.
+    """
     return RuntimeError(f"invalid temporal formula in rule head: {str_location(x.location)}")
 
 
@@ -83,24 +98,42 @@ class Interval:
     A half-open interval [left, right).
     """
 
-    def __init__(self, left, right):
+    def __init__(self, left: float, right: float) -> None:
+        """
+        Create the interval [left, right).
+        """
         self.left = left
         self.right = right
 
     def before(self, other: "Interval") -> bool:
+        """
+        Check whether this interval ends before the other one starts.
+        """
         return self.right < other.left
 
     def union(self, other: "Interval") -> None:
+        """
+        Extend this interval to also cover the other one.
+        """
         self.left = min(self.left, other.left)
         self.right = max(self.right, other.right)
 
     def empty(self) -> bool:
+        """
+        Check whether the interval is empty.
+        """
         return self.left >= self.right
 
-    def __repr__(self):
+    def __repr__(self) -> str:
+        """
+        Return a representation of the interval.
+        """
         return f"({self.left!r},{self.right!r})"
 
-    def __str__(self):
+    def __str__(self) -> str:
+        """
+        Return the interval in mathematical notation.
+        """
         return f"[{self.left},{self.right})"
 
 
@@ -109,15 +142,24 @@ class IntervalSet:
     A set of disjoint intervals.
     """
 
-    def __init__(self, elements=()):
+    def __init__(self, elements: Iterable[tuple[float, float]] = ()) -> None:
+        """
+        Create an interval set from the given pairs of bounds.
+        """
         self._elements: list[Interval] = []
         for x in elements:
             self.add(x)
 
-    def __len__(self):
+    def __len__(self) -> int:
+        """
+        Return the number of disjoint intervals.
+        """
         return len(self._elements)
 
-    def add(self, x) -> None:
+    def add(self, x: tuple[float, float]) -> None:
+        """
+        Add the interval [x[0], x[1]) merging overlapping intervals.
+        """
         y = Interval(x[0], x[1])
         if not y.empty():
             i = 0
@@ -134,11 +176,17 @@ class IntervalSet:
             else:
                 self._elements[i:j] = (y,)
 
-    def __iter__(self):
+    def __iter__(self) -> Iterator[tuple[float, float]]:
+        """
+        Iterate over the bounds of the intervals.
+        """
         for x in self._elements:
             yield x.left, x.right
 
-    def __contains__(self, x) -> bool:
+    def __contains__(self, x: tuple[float, float]) -> bool:
+        """
+        Check whether the interval [x[0], x[1]) is contained in the set.
+        """
         y = Interval(x[0], x[1])
         if y.empty():
             return True
@@ -149,10 +197,16 @@ class IntervalSet:
 
         return i < len(self) and self._elements[i].left <= y.left and y.right <= self._elements[i].right
 
-    def __repr__(self):
+    def __repr__(self) -> str:
+        """
+        Return a representation of the interval set.
+        """
         return f"IntervalSet({self._elements!r})"
 
-    def __str__(self):
+    def __str__(self) -> str:
+        """
+        Return the interval set in mathematical notation.
+        """
         return "{{{}}}".format(",".join(str(x) for x in self._elements))
 
 
@@ -172,7 +226,7 @@ class TheoryParser:
 
     unary, binary = True, False
     left, right = True, False
-    table = {
+    table: ClassVar[dict[tuple[str, bool], tuple[int, bool | None]]] = {
         ("&", unary): (7, None),
         ("-", unary): (7, None),
         ("+", binary): (6, left),
@@ -193,9 +247,12 @@ class TheoryParser:
         (";>:", binary): (0, right),
     }
 
-    def __init__(self, lib: Library):
+    def __init__(self, lib: Library) -> None:
+        """
+        Create a parser storing terms in the given library.
+        """
         self._lib = lib
-        self._stack = []
+        self._stack: list[Any] = []
 
     @classmethod
     def is_operator(cls, name: str) -> bool:
@@ -206,19 +263,20 @@ class TheoryParser:
 
     def _check(self, operator: str) -> bool:
         """
-        Returns true if the stack has to be reduced because the precedence of
-        the given binary operator is lower than the preceeding operator on the
-        stack.
+        Check whether the stack has to be reduced.
+
+        This is the case if the precedence of the given binary operator is
+        lower than the preceding operator on the stack.
         """
         if len(self._stack) < 2:
             return False
         priority, associativity = self.table[(operator, self.binary)]
         previous_priority = self.table[self._stack[-2]][0]
-        return previous_priority > priority or (previous_priority == priority and associativity)
+        return previous_priority > priority or (previous_priority == priority and bool(associativity))
 
     def _reduce(self) -> None:
         """
-        Combines the last unary or binary term on the stack.
+        Combine the last unary or binary term on the stack.
         """
         b = self._stack.pop()
         operator, unary = self._stack.pop()
@@ -229,10 +287,9 @@ class TheoryParser:
             loc = Location(a.location.begin, b.location.end)
             self._stack.append(TheoryTermFunction(self._lib, loc, operator, [a, b]))
 
-    def parse(self, x: TheoryTermUnparsed):
+    def parse(self, x: TheoryTermUnparsed) -> TheoryTerm:
         """
-        Parses the given unparsed term, replacing it by nested theory
-        functions.
+        Parse the given unparsed term into nested theory functions.
         """
         self._stack.clear()
         unary = True
@@ -251,9 +308,9 @@ class TheoryParser:
         return self._stack[0]
 
 
-def parse_raw_formula(lib: Library, x: TheoryTermUnparsed):
+def parse_raw_formula(lib: Library, x: TheoryTermUnparsed) -> TheoryTerm:
     """
-    Turns the given unparsed term into a theory term.
+    Turn the given unparsed term into a theory term.
     """
     return TheoryParser(lib).parse(x)
 
@@ -266,23 +323,29 @@ class TheoryTermToTermTransformer:
     Transforms a theory term into a plain term.
     """
 
-    def __init__(self, lib: Library):
+    def __init__(self, lib: Library) -> None:
+        """
+        Create a transformer storing terms in the given library.
+        """
         self.lib = lib
 
     @singledispatchmethod
-    def __call__(self, x):
+    def __call__(self, x: Any) -> Term:
+        """
+        Transform the given theory term into a term.
+        """
         raise RuntimeError(f"invalid term: {str_location(x.location)}")
 
     @__call__.register
-    def _(self, x: TheoryTermSymbolic):
+    def _(self, x: TheoryTermSymbolic) -> Term:
         return TermSymbolic(self.lib, x.location, x.symbol)
 
     @__call__.register
-    def _(self, x: TheoryTermVariable):
+    def _(self, x: TheoryTermVariable) -> Term:
         return TermVariable(self.lib, x.location, x.name, x.anonymous)
 
     @__call__.register
-    def _(self, x: TheoryTermTuple):
+    def _(self, x: TheoryTermTuple) -> Term:
         """
         Theory term tuples are mapped to term tuples.
         """
@@ -291,7 +354,7 @@ class TheoryTermToTermTransformer:
         return TermTuple(self.lib, x.location, [ArgumentTuple(self.lib, [self(a) for a in x.arguments])])
 
     @__call__.register
-    def _(self, x: TheoryTermFunction):
+    def _(self, x: TheoryTermFunction) -> Term:
         """
         Theory functions are mapped to functions.
 
@@ -317,14 +380,14 @@ class TheoryTermToTermTransformer:
         return _function(lib, loc, x.name, [self(a) for a in x.arguments])
 
     @__call__.register
-    def _(self, x: TheoryTermUnparsed):
+    def _(self, x: TheoryTermUnparsed) -> Term:
         """
         Unparsed term are first parsed and then transformed.
         """
         return self(parse_raw_formula(self.lib, x))
 
 
-def theory_term_to_term(lib: Library, x):
+def theory_term_to_term(lib: Library, x: TheoryTerm) -> Term:
     """
     Convert the given theory term into a term.
     """
@@ -339,26 +402,32 @@ class TheoryTermToAtomTransformer:
     Turns the given theory term into an atom (represented as a term).
     """
 
-    def __init__(self, lib: Library):
+    def __init__(self, lib: Library) -> None:
+        """
+        Create a transformer storing terms in the given library.
+        """
         self.lib = lib
 
-    def _atom(self, location: Location, positive: bool, name: str, arguments):
+    def _atom(self, location: Location, positive: bool, name: str, arguments: Sequence[Term]) -> Term:
         """
-        Helper function to create an atom with a time parameter.
+        Create an atom with a time parameter.
         """
-        ret = _function(self.lib, location, name, [*arguments, time_term(self.lib, location)])
+        ret: Term = _function(self.lib, location, name, [*arguments, time_term(self.lib, location)])
         if not positive:
             ret = TermUnaryOperation(self.lib, location, UnaryOperator.Minus, ret)
         return ret
 
     @singledispatchmethod
-    def __call__(self, x, positive: bool):
+    def __call__(self, x: Any, _positive: bool) -> Term:
+        """
+        Transform the given theory term into an atom.
+        """
         raise _invalid_head(x)
 
     @__call__.register
-    def _(self, x: TheoryTermSymbolic, positive: bool):
+    def _(self, x: TheoryTermSymbolic, positive: bool) -> Term:
         """
-        Maps functions to atoms.
+        Map functions to atoms.
         """
         symbol = x.symbol
         if symbol.type == SymbolType.Function and symbol.name:
@@ -367,9 +436,9 @@ class TheoryTermToAtomTransformer:
         raise _invalid_head(x)
 
     @__call__.register
-    def _(self, x: TheoryTermFunction, positive: bool):
+    def _(self, x: TheoryTermFunction, positive: bool) -> Term:
         """
-        Maps theory functions to atoms.
+        Map theory functions to atoms.
 
         If the function name refers to a temporal operator, an exception is
         thrown.
@@ -381,14 +450,14 @@ class TheoryTermToAtomTransformer:
         return self._atom(x.location, positive, x.name, [theory_term_to_term(self.lib, a) for a in x.arguments])
 
     @__call__.register
-    def _(self, x: TheoryTermUnparsed, positive: bool):
+    def _(self, x: TheoryTermUnparsed, positive: bool) -> Term:
         """
         Unparsed terms are first parsed and then transformed.
         """
         return self(parse_raw_formula(self.lib, x), positive)
 
 
-def theory_term_to_atom(lib: Library, x, positive: bool = True):
+def theory_term_to_atom(lib: Library, x: TheoryTerm, positive: bool = True) -> Term:
     """
     Convert the given theory term into an atom.
     """
@@ -400,56 +469,69 @@ def theory_term_to_atom(lib: Library, x, positive: bool = True):
 
 class TheoryAtomTransformer:
     """
-    Transforms a head theory atom to be processed further, collecting the
-    atoms occurring in it together with the ranges of time points they refer
-    to.
+    Transforms a head theory atom to be processed further.
+
+    It collects the atoms occurring in the theory atom together with the
+    ranges of time points they refer to.
     """
 
-    def __init__(self, lib: Library, atoms: list):
+    def __init__(self, lib: Library, atoms: list[tuple[Term, Range]]) -> None:
+        """
+        Create a transformer collecting atoms with their ranges in a list.
+        """
         self.lib = lib
         self._atoms = atoms
 
-    def _add_atom(self, x, rng) -> None:
+    def _add_atom(self, x: TheoryTerm, rng: Range) -> None:
+        """
+        Add the atom for the given theory term with its range.
+        """
         self._atoms.append((theory_term_to_atom(self.lib, x), rng))
 
-    def _add_range(self, location: Location, rng, left, right):
+    def _add_range(self, location: Location, rng: Range, left: Bound, right: Bound) -> Range:
+        """
+        Shift the given range by the given bounds.
+        """
         lib = self.lib
 
-        def add(a, b):
+        def add(a: Bound, b: Bound) -> Bound:
             if a == 0:
                 return b
             if b == 0:
                 return a
             if a == float("inf") or b == float("inf"):
                 return float("inf")
-            if isinstance(a, _NumberT) and isinstance(b, _NumberT):
+            if isinstance(a, int | float) and isinstance(b, int | float):
                 return a + b
-            lhs = TermSymbolic(lib, location, Number(lib, a)) if isinstance(a, _NumberT) else a
-            rhs = TermSymbolic(lib, location, Number(lib, b)) if isinstance(b, _NumberT) else b
+            lhs = TermSymbolic(lib, location, Number(lib, int(a))) if isinstance(a, int | float) else a
+            rhs = TermSymbolic(lib, location, Number(lib, int(b))) if isinstance(b, int | float) else b
             return TermBinaryOperation(lib, location, lhs, BinaryOperator.Plus, rhs)
 
         return add(left, rng[0]), add(right, rng[1])
 
     @singledispatchmethod
-    def __call__(self, x, rng):
+    def __call__(self, x: Any, _rng: Range) -> TheoryTerm:
+        """
+        Transform the given theory term collecting atoms and their ranges.
+        """
         raise _invalid_head(x)
 
     @__call__.register
-    def _(self, x: TheoryTermSymbolic, rng):
+    def _(self, x: TheoryTermSymbolic, rng: Range) -> TheoryTerm:
         self._add_atom(x, rng)
         return x
 
     @__call__.register
-    def _(self, x: TheoryTermUnparsed, rng):
+    def _(self, x: TheoryTermUnparsed, rng: Range) -> TheoryTerm:
         """
         Unparsed terms are first parsed and then transformed.
         """
         return self(parse_raw_formula(self.lib, x), rng)
 
     @__call__.register
-    def _(self, x: TheoryTermFunction, rng):
+    def _(self, x: TheoryTermFunction, rng: Range) -> TheoryTerm:
         """
-        Transforms the given theory function into a temporal formula.
+        Transform the given theory function into a temporal formula.
         """
         is_binary = (x.name, TheoryParser.binary) in TheoryParser.table and len(x.arguments) == 2
         is_unary = (x.name, TheoryParser.unary) in TheoryParser.table and len(x.arguments) == 1
@@ -467,17 +549,20 @@ class TheoryAtomTransformer:
         args = None
 
         if x.name in (">", ">:"):
-            if lhs is None:
-                shift = 1
-            else:
+            shift: Bound = 1
+            if lhs is not None:
                 shift = theory_term_to_term(self.lib, lhs)
                 if _is_number(shift):
                     shift = shift.symbol.number
             rhs = self(rhs, self._add_range(x.location, rng, shift, shift))
             args = [rhs] if lhs is None else [lhs, rhs]
         elif x.name == "&" and lhs is None:
-            if (not isinstance(rhs, TheoryTermSymbolic) or rhs.symbol.type != SymbolType.Function
-                    or rhs.symbol.arguments or rhs.symbol.name not in g_tel_keywords):
+            if (
+                not isinstance(rhs, TheoryTermSymbolic)
+                or rhs.symbol.type != SymbolType.Function
+                or rhs.symbol.arguments
+                or rhs.symbol.name not in g_tel_keywords
+            ):
                 raise _invalid_head(x)
         else:
             rng_left, rng_right = rng, rng
@@ -486,7 +571,7 @@ class TheoryAtomTransformer:
                 rng_right = rng_left
             elif x.name in (";>", ";>:"):
                 rng_right = self._add_range(x.location, rng, 1, 1)
-            if is_binary:
+            if lhs is not None:
                 lhs = self(lhs, rng_left)
             rhs = self(rhs, rng_right)
             args = [rhs] if lhs is None else [lhs, rhs]
@@ -495,8 +580,7 @@ class TheoryAtomTransformer:
 
     def element(self, x: TheoryAtomElement) -> TheoryAtomElement:
         """
-        Transforms one elementary theory element without condition into a
-        formula.
+        Transform a theory element without condition into a formula.
         """
         # NOTE: in principle this condition can be relaxed...
         if len(x.tuple) != 1 or len(x.condition) != 0:
@@ -505,7 +589,7 @@ class TheoryAtomTransformer:
 
     def atom(self, x: HeadTheoryAtom) -> HeadTheoryAtom:
         """
-        Transforms the given theory atom to be processed further.
+        Transform the given theory atom to be processed further.
 
         The theory atom is renamed from tel to __tel_head(__t).
         """
@@ -519,36 +603,38 @@ class TheoryAtomTransformer:
         )
 
 
-def transform_theory_atom(lib: Library, x: HeadTheoryAtom):
+def transform_theory_atom(
+    lib: Library, x: HeadTheoryAtom
+) -> tuple[HeadTheoryAtom, list[tuple[tuple[Term, Term], list[Term]]]]:
     """
-    Transforms the given theory atom.
+    Transform the given theory atom.
 
     Returns the transformed atom and a list of pairs of ranges and atoms that
     can be derived within the ranges.
     """
-    atoms = []
+    atoms: list[tuple[Term, Range]] = []
     atom = TheoryAtomTransformer(lib, atoms).atom(x)
 
     # maps atoms to a set of numeric ranges
-    numeric = {}
+    numeric: dict[Term, tuple[Term, IntervalSet]] = {}
     # maps ranges to a set of symbolic ranges
-    other = {}
+    other: dict[tuple[Term, Term], tuple[tuple[Term, Term], dict[Term, Term]]] = {}
 
     # add to symbolic ranges converting numeric ranges
-    def add(atm, lhs, rhs):
-        if isinstance(lhs, _NumberT):
-            lhs = TermSymbolic(lib, atom.location, Number(lib, lhs))
+    def add(atm: Term, lhs: Bound, rhs: Bound) -> None:
+        if isinstance(lhs, int | float):
+            lhs = TermSymbolic(lib, atom.location, Number(lib, int(lhs)))
         if rhs == float("inf"):
             rhs = TermSymbolic(lib, atom.location, Supremum)
-        elif isinstance(rhs, _NumberT):
-            rhs = TermSymbolic(lib, atom.location, Number(lib, rhs))
+        elif isinstance(rhs, int | float):
+            rhs = TermSymbolic(lib, atom.location, Number(lib, int(rhs)))
 
         rng = (lhs, rhs)
         other.setdefault(rng, (rng, {}))[1].setdefault(atm, atm)
 
     # split into numeric and symbolic ranges
     for atm, (lhs, rhs) in atoms:
-        if isinstance(lhs, _NumberT) and isinstance(rhs, _NumberT):
+        if isinstance(lhs, int | float) and isinstance(rhs, int | float):
             numeric.setdefault(atm, (atm, IntervalSet()))[1].add((lhs, rhs + 1))
         else:
             add(atm, lhs, rhs)
@@ -569,18 +655,18 @@ def transform_theory_atom(lib: Library, x: HeadTheoryAtom):
 # {{{1 get_variables
 
 
-def get_variables(lib: Library, x) -> list[TermVariable]:
+def get_variables(lib: Library, x: Any) -> list[TermVariable]:
     """
-    Gets all variables in a formula sorted by name.
+    Get all variables in a formula sorted by name.
     """
-    variables = {}
+    variables: dict[str, TermVariable] = {}
 
     @singledispatch
-    def collect(node):
+    def collect(node: Any) -> None:
         node.visit(collect)
 
     @collect.register
-    def _(node: TermVariable | TheoryTermVariable):
+    def _(node: TermVariable | TheoryTermVariable) -> None:
         variables[node.name] = TermVariable(lib, node.location, node.name)
 
     collect(x)
@@ -595,19 +681,25 @@ class HeadTransformer:
     Transforms temporal formulas in rule heads.
     """
 
-    def __init__(self, lib: Library):
+    def __init__(self, lib: Library) -> None:
+        """
+        Create a transformer storing terms in the given library.
+        """
         self.lib = lib
         self._num_aux = 0
         self.signatures: set[tuple[str, int]] = set()
         """Signatures of auxiliary predicates introduced by the transformation."""
 
-    def _aux_atom(self, location: Location, variables, inc: int = 1):
+    def _aux_atom(self, location: Location, variables: Sequence[Term], inc: int = 1) -> LiteralSymbolic:
+        """
+        Create an auxiliary atom over the given variables.
+        """
         self._num_aux += inc
         name = f"__aux_{self._num_aux - 1}"
         self.signatures.add((name, len(variables)))
         return _literal(self.lib, location, _function(self.lib, location, name, variables))
 
-    def transform(self, atom: HeadTheoryAtom):
+    def transform(self, atom: HeadTheoryAtom) -> tuple[LiteralSymbolic, list[Statement]]:
         """
         Transform the given theory atom.
 
@@ -625,7 +717,7 @@ class HeadTransformer:
         aux = self._aux_atom(loc, [*variables, param])
         saux = self._aux_atom(loc, [*variables, shift], inc=0)
 
-        rules = [
+        rules: list[Statement] = [
             external(lib, loc, false, []),
             StatementRule(lib, loc, atom, [BodySimpleLiteral(lib, aux)]),
         ]
@@ -636,9 +728,13 @@ class HeadTransformer:
             for (lhs, rhs), heads in ranges:
                 cond = []
                 if not _is_number(lhs) or lhs.symbol.number > 0:
-                    cond.append(LiteralComparison(lib, loc, Sign.NoSign, lhs, [RightGuard(lib, Relation.LessEqual, diff)]))
+                    cond.append(
+                        LiteralComparison(lib, loc, Sign.NoSign, lhs, [RightGuard(lib, Relation.LessEqual, diff)])
+                    )
                 if not isinstance(rhs, TermSymbolic) or rhs.symbol.type != SymbolType.Supremum:
-                    cond.append(LiteralComparison(lib, loc, Sign.NoSign, diff, [RightGuard(lib, Relation.LessEqual, rhs)]))
+                    cond.append(
+                        LiteralComparison(lib, loc, Sign.NoSign, diff, [RightGuard(lib, Relation.LessEqual, rhs)])
+                    )
                 elems.extend(HeadConditionalLiteral(lib, loc, _literal(lib, loc, head), cond) for head in heads)
 
             body = [BodySimpleLiteral(lib, saux), BodySimpleLiteral(lib, _literal(lib, loc, false))]

@@ -43,6 +43,7 @@ class TelTransformer:
     formula type. This function is called whenever a node of the respective
     type is visited. Its return value will replace the node in the parent.
     """
+
     def visit_children(self, x, *args, **kwargs):
         """
         Visits and transforms the children of the given node.
@@ -84,7 +85,7 @@ def new_tuple(name, fields, keys, tostring=None):
     ret.keys = fields
     if tostring is not None:
         ret.__str__ = tostring
-    ret._rep = property(ret.__str__, "get string representation of tuple")
+    ret._rep = property(ret.__str__, doc="get string representation of tuple")
     return ret
 
 
@@ -92,42 +93,45 @@ class FormulaToStr(TelTransformer):
     """
     Converts head formuals to string.
     """
+
     def visit_TelAtom(self, x):
         args = "" if len(x.arguments) == 0 else "({})".format(",".join(map(str, x.arguments)))
         sign = "" if x.positive else "-"
-        return "{}{}{}".format(sign, x.name, args)
+        return f"{sign}{x.name}{args}"
 
     def visit_TelNext(self, x):
         op = ">:" if x.weak else ">"
-        return "({}{}{})".format(x.lhs, op, self(x.rhs))
+        return f"({x.lhs}{op}{self(x.rhs)})"
 
     def visit_TelUntil(self, x):
         op = ">?" if x.until else ">*"
         lhs = "" if x.lhs is None else self(x.lhs)
-        return "({}{}{})".format(lhs, op, self(x.rhs))
+        return f"({lhs}{op}{self(x.rhs)})"
 
     def visit_TelClause(self, x):
         if len(x.elements) == 1:
             return self(x.elements[0])
         op = "&" if x.conjunctive else "|"
-        return "({})".format(op.join(map(self, x.elements)))
+        return f"({op.join(map(self, x.elements))})"
 
     def visit_TelNegation(self, x):
-        return "(~{})".format(self(x.rhs))
+        return f"(~{self(x.rhs)})"
 
     def visit_TelConstant(self, x):
         return "&true" if x.value else "&false"
 
     def visit_TelShift(self, x):
         if x.lhs == 0:
-            return "(~(~{}))".format(x.rhs)
+            return f"(~(~{x.rhs}))"
         elif x.lhs < 0:
-            return "(~(~({}<{})))".format(-x.lhs, x.rhs)
+            return f"(~(~({-x.lhs}<{x.rhs})))"
         elif x.lhs > 0:
-            return "(~(~({}>{})))".format(x.lhs, x.rhs)
+            return f"(~(~({x.lhs}>{x.rhs})))"
+
 
 def formula_to_str(x):
     return FormulaToStr()(x)
+
 
 TelNext = new_tuple("TelNext", ["lhs", "rhs", "weak"], ["rhs"], formula_to_str)
 TelUntil = new_tuple("TelUntil", ["lhs", "rhs", "until"], ["lhs", "rhs"], formula_to_str)
@@ -154,9 +158,15 @@ def create_atom(lib, rep, add_formula, positive):
     elif rep.type == TheoryTermType.Function:
         if rep.name == "-" and len(rep.arguments) == 1:
             return create_atom(lib, rep.arguments[0], add_formula, not positive)
-        elif rep.name not in g_binary_operators and rep.name not in g_unary_operators and rep.name not in g_tel_operators and rep.name not in g_arithmetic_operators:
+        elif (
+            rep.name not in g_binary_operators
+            and rep.name not in g_unary_operators
+            and rep.name not in g_tel_operators
+            and rep.name not in g_arithmetic_operators
+        ):
             return add_formula(TelAtom(positive, rep.name, [create_symbol(lib, arg) for arg in rep.arguments]))
-    raise RuntimeError("invalid atom: {}".format(rep))
+    raise RuntimeError(f"invalid atom: {rep}")
+
 
 def create_formula(lib, rep, add_formula):
     """
@@ -178,13 +188,13 @@ def create_formula(lib, rep, add_formula):
                 rhs = create_formula(lib, args[1], add_formula)
                 return add_formula(TelClause([lhs, rhs], rep.name == "&"))
             else:
-                raise RuntimeError("invalid temporal formula: {}".format(rep))
+                raise RuntimeError(f"invalid temporal formula: {rep}")
         elif rep.name in g_unary_operators and len(args) == 1:
             arg = create_formula(lib, args[0], add_formula)
             return add_formula(TelNegation(arg))
         elif rep.name in g_tel_operators:
             if rep.name in ("<", "<:", "<;", "<:;", "<*", "<?", "<<"):
-                raise RuntimeError("invalid temporal formula: {}".format(rep))
+                raise RuntimeError(f"invalid temporal formula: {rep}")
             rhs = create_formula(lib, args[-1], add_formula)
             if rep.name == ">" or rep.name == ">:":
                 lhs = 1 if len(args) == 1 else create_shift(args[0])
@@ -195,7 +205,7 @@ def create_formula(lib, rep, add_formula):
             elif rep.name in (">*", ">?"):
                 return add_formula(TelUntil(lhs, rhs, rep.name == ">?"))
             else:
-                assert(rep.name == ">>")
+                assert rep.name == ">>"
                 final = add_formula(TelAtom(True, "__final", []))
                 rhs = add_formula(TelClause([add_formula(TelNegation(final)), rhs], False))
                 return add_formula(TelUntil(None, rhs, False))
@@ -203,23 +213,25 @@ def create_formula(lib, rep, add_formula):
             arg = rep.arguments[0]
             if arg.type == TheoryTermType.Symbol:
                 if arg.name == "initial" or arg.name == "final":
-                    name = "__{}".format(arg.name)
+                    name = f"__{arg.name}"
                     return add_formula(TelNegation(TelNegation(TelAtom(True, name, []))))
                 elif arg.name == "true" or arg.name == "false":
                     return add_formula(TelConstant(arg.name == "true"))
                 else:
-                    raise RuntimeError("unknown identifier: {}".format(rep))
+                    raise RuntimeError(f"unknown identifier: {rep}")
             else:
-                raise RuntimeError("invalid temporal formula: {}".format(rep))
+                raise RuntimeError(f"invalid temporal formula: {rep}")
         else:
             return create_atom(lib, rep, add_formula, True)
     else:
-        raise RuntimeError("invalid temporal formula: {}".format(rep))
+        raise RuntimeError(f"invalid temporal formula: {rep}")
+
 
 class ShiftFormula(TelTransformer):
     """
     Shifts the given formula.
     """
+
     def __init__(self, shift):
         self.__shift = shift
 
@@ -247,13 +259,16 @@ class ShiftFormula(TelTransformer):
     def visit_TelConstant(self, x):
         return TelShift(-self.__shift, x)
 
+
 def shift_formula(x, shift):
     return ShiftFormula(shift)(x)
+
 
 class UnfoldFormula(TelTransformer):
     """
     Unfolds the given formula into normal rules.
     """
+
     def visit_TelAtom(self, x):
         return [[x]]
 
@@ -263,10 +278,17 @@ class UnfoldFormula(TelTransformer):
     def visit_TelClause(self, x):
         elements = map(self, x.elements)
         # NOTE: list is mapped over the elements to make sure that iterators are consumed only once
-        return map(list, itertools.chain(*elements) if x.conjunctive else itertools.starmap(itertools.chain, itertools.product(*elements)))
+        return map(
+            list,
+            itertools.chain(*elements)
+            if x.conjunctive
+            else itertools.starmap(itertools.chain, itertools.product(*elements)),
+        )
+
 
 def unfold_formula(x):
     return UnfoldFormula()(x)
+
 
 class HeadFormulaToBodyFormula(TelTransformer):
     def __init__(self, add_formula):
@@ -294,8 +316,10 @@ class HeadFormulaToBodyFormula(TelTransformer):
     def visit_TelConstant(self, x):
         return self.__add_formula(bd.BooleanConstant(x.value))
 
+
 def head_formula_to_body_formula(x, add_formula):
     return HeadFormulaToBodyFormula(add_formula)(x)
+
 
 class ClauseToRule(TelTransformer):
     def __init__(self, head, body):
@@ -303,20 +327,19 @@ class ClauseToRule(TelTransformer):
         self.__body = body
 
     def visit_TelAtom(self, x, ctx, step):
-        sym  = Function(ctx.lib, x.name, [*x.arguments, Number(ctx.lib, step)], x.positive)
+        sym = Function(ctx.lib, x.name, [*x.arguments, Number(ctx.lib, step)], x.positive)
         atom = ctx.symbols.get(sym)
         if atom is not None:
             self.__head.append(atom.literal)
 
     def visit_TelShift(self, x, ctx, step):
-        stp = lambda x, n, w: x
+        rhs = head_formula_to_body_formula(x.rhs, ctx.add_formula)
         if x.lhs != 0:
             stp = bd.Next if x.lhs > 0 else bd.Previous
-        neg = lambda x: ctx.add_formula(bd.Negation(x))
-        nxt = lambda l, r: ctx.add_formula(stp(r, abs(l), False))
-        rhs = head_formula_to_body_formula(x.rhs, ctx.add_formula)
-        frm = neg(nxt(x.lhs, rhs))
+            rhs = ctx.add_formula(stp(rhs, abs(x.lhs), False))
+        frm = ctx.add_formula(bd.Negation(rhs))
         self.__body.append(frm.translate(ctx, step))
+
 
 def translate_clause(clause, ctx, step, body_literal):
     head = []
@@ -325,10 +348,12 @@ def translate_clause(clause, ctx, step, body_literal):
         ClauseToRule(head, body)(lit, ctx, step)
     ctx.backend.rule(head, body)
 
+
 class HeadFormula(Formula):
     """
     Class for temporal and Boolean formulas in rule heads.
     """
+
     def __init__(self, timestep, formula):
         self.__formula = formula
         self.__timestep = timestep
@@ -375,26 +400,27 @@ class HeadFormula(Formula):
         for clause in undfolded:
             translate_clause(clause, ctx, step, self.__literals[0])
 
-        ctx.add_todo(self, step+1)
+        ctx.add_todo(self, step + 1)
 
     def add_literal(self, literal):
         self.__literals.append(literal)
 
     def __str__(self):
-        return "{}@{}".format(self.__formula, self.__timestep)
+        return f"{self.__formula}@{self.__timestep}"
 
     def __repr__(self):
-        return "HeadFormula({!r},{!r})".format(self.__timestep, self.__formula)
+        return f"HeadFormula({self.__timestep!r},{self.__formula!r})"
+
 
 def translate_formula(lib, atom, add_formula):
-    '''
+    """
     - add the formula to the above variants
     - print the variants
-    '''
+    """
     clause = []
     for x in atom.elements:
         if x.condition or len(x.tuple) != 1:
-            raise RuntimeError('invalid temporal formula: {}'.format(atom))
+            raise RuntimeError(f"invalid temporal formula: {atom}")
         clause.append(create_formula(lib, x.tuple[0], add_formula))
     formula = HeadFormula(atom.name.arguments[0].number, clause[0] if len(clause) == 1 else TelClause(clause, False))
     formula.add_literal(atom.literal)

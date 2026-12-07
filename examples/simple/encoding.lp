@@ -19,5 +19,3 @@ unloaded :- 'unloaded, not   loaded.
 
 % select traces where shooting a gun failed
 :- not &tel { shoot & < loaded & loaded }.
-
-

@@ -20,8 +20,8 @@ project's root directory.
 
 *Telingo* requires Python 3.11 or later and *clingo* 6. Either run *telingo*
 directly from source or install it by the usual means provided by Python, e.g.,
-`pip install .` from the project's root directory. We also provide anaconda packages for easy installation of
-all dependencies:
+`pip install .` from the project's root directory. We also provide anaconda
+packages for easy installation of all dependencies:
 
 - <https://anaconda.org/potassco/telingo>
 
@@ -49,6 +49,7 @@ The following program parts are accepted:
 - `#program final.` which applies only to the last state
 
 The following temporal formulas are supported in rule heads and body literals:
+
 - &initial (true in the initial state)
 - &final (true in the final state)
 
@@ -200,24 +201,27 @@ SATISFIABLE
 
 # Dynamic Logic
 
-Dynamic formulas are accepted in constraints and behind default
-negation between the braces of theory atoms of form `&del { ... }`   
+Dynamic formulas are accepted in constraints and behind default negation
+between the braces of theory atoms of form `&del { ... }`
 
-Dynamic formulas are constructed by the box (always) and diamond (eventually) operators: 
+Dynamic formulas are constructed by the box (always) and diamond (eventually)
+operators:
 
-* `.>*` (infix) for box operator, so that [p] q becomes p .>* q
-* `.>?` (infix) for diamond operator, so that \<p> q becomes p .>?  q
+- `.>*` (infix) for box operator, so that [p] q becomes p .>\* q
+- `.>?` (infix) for diamond operator, so that \<p> q becomes p .>? q
 
-Path expressions are formed with: 
+Path expressions are formed with:
 
-* `*` (prefix) Kleene star
-* `?` (prefix) test
-* `+` (infix)  disjunction
-* `;;`(infix)  sequence
-* `&true` = \top 
+- `*` (prefix) Kleene star
+- `?` (prefix) test
+- `+` (infix) disjunction
+- `;;`(infix) sequence
+- `&true` = \\top
 
-**The path expression is required to be in [normal form](https://www.cs.uni-potsdam.de/wv/publications/DBLP_conf/lpnmr/CabalarDS19.pdf).**
+**The path expression is required to be in
+[normal form](https://www.cs.uni-potsdam.de/wv/publications/DBLP_conf/lpnmr/CabalarDS19.pdf).**
 
-**Examples:**   
-* `&del{*(?a ;; &true) .>? b} ` for `<(a?;T)*>b`   
-* `&del{?a + ?b .>* c}` for `[a?+b?]c`
+**Examples:**
+
+- `&del{*(?a ;; &true) .>? b} ` for `<(a?;T)*>b`
+- `&del{?a + ?b .>* c}` for `[a?+b?]c`

@@ -3,10 +3,12 @@ Transformation of atoms (represented as terms) adding time parameters.
 """
 
 from functools import singledispatchmethod
+from typing import Any, TypeAlias
 
 from clingo.ast.terms import (
     ArgumentTuple,
     BinaryOperator,
+    Term,
     TermBinaryOperation,
     TermFunction,
     TermSymbolic,
@@ -18,44 +20,60 @@ from clingo.symbol import Number, SymbolType
 
 from .transformer import Transformer, g_future_prefix, str_location, time_term
 
-__all__ = ["TermTransformer"]
+__all__ = ["FuturePredicate", "TermTransformer"]
+
+FuturePredicate: TypeAlias = tuple[str, int, bool, int]
+"""
+A predicate referring to the future given by its name, arity, sign, and the
+number of next operators.
+"""
 
 
 class TermTransformer(Transformer):
     """
+    Adds time parameters to atoms.
+
     Traverses the term representing an atom until a function is found. It then
     adds a time parameter to its arguments, optionally rewriting and recording
     the predicate name.
 
     The visit methods take the following additional arguments:
 
-    replace_future -- Whether atoms referring to the future have to be
-                      replaced by a special future atom.
-    fail_future    -- Fail if the atom refers to the future.
-    fail_past      -- Fail if the atom refers to the past.
-    max_shift      -- The maximum number of steps terms look into the
-                      future. A list with one integer element that is
-                      updated in place.
+    - `replace_future`: Whether atoms referring to the future have to be
+      replaced by a special future atom.
+    - `fail_future`: Fail if the atom refers to the future.
+    - `fail_past`: Fail if the atom refers to the past.
+    - `max_shift`: The maximum number of steps terms look into the future. A
+      list with one integer element that is updated in place.
 
-    Members:
-    future_predicates -- Reference to the set of future predicates
-                         `{(name, arity, positive, shift)}` where shift
-                         corresponds to the number of next operators and
-                         positive whether the literal is positive.
+    Attributes:
+        future_predicates: The set of predicates referring to the future.
     """
 
-    def __init__(self, lib: Library, future_predicates: set):
+    def __init__(self, lib: Library, future_predicates: set[FuturePredicate]) -> None:
+        """
+        Create a transformer recording future predicates in the given set.
+        """
         super().__init__(lib)
         self.future_predicates = future_predicates
         self._positive = True
 
-    def _get_param(self, name: str, arity: int, location: Location,
-                   replace_future: bool, fail_future: bool, fail_past: bool, max_shift: list[int]):
+    def _get_param(
+        self,
+        name: str,
+        arity: int,
+        location: Location,
+        replace_future: bool,
+        fail_future: bool,
+        fail_past: bool,
+        max_shift: list[int],
+    ) -> tuple[str, list[Term]]:
         """
-        Strips previous and next operators from function names and returns the
-        updated name plus the time arguments to append. Furthermore, if the
-        initially operator (_ prefix) is used, then the time parameter is
-        replaced with 0.
+        Strip previous and next operators from function names.
+
+        Returns the updated name plus the time arguments to append.
+        Furthermore, if the initially operator (_ prefix) is used, then the
+        time parameter is replaced with 0.
 
         If replace_future is set this also introduces a new name for the
         predicate, which is recorded in the set of future predicates. In this
@@ -99,7 +117,7 @@ class TermTransformer(Transformer):
                 raise RuntimeError(f"finally and initially operator cannot used together: {str_location(location)}")
             raise RuntimeError(f"finally operator not yet supported: {str_location(location)}")
 
-        params = [time_term(lib, location)]
+        params: list[Term] = [time_term(lib, location)]
         if fail_future and shift > 0:
             raise RuntimeError(f"future atoms not supported in this context: {str_location(location)}")
         if fail_past and (shift < 0 or initially):
@@ -112,20 +130,24 @@ class TermTransformer(Transformer):
             else:
                 max_shift[0] = max(max_shift[0], shift)
         if shift != 0:
-            params[-1] = TermBinaryOperation(lib, location, params[-1], BinaryOperator.Plus,
-                                             TermSymbolic(lib, location, Number(lib, shift)))
+            params[-1] = TermBinaryOperation(
+                lib, location, params[-1], BinaryOperator.Plus, TermSymbolic(lib, location, Number(lib, shift))
+            )
         elif initially:
             params[-1] = TermSymbolic(lib, location, Number(lib, 0))
         return n, params
 
     @singledispatchmethod
-    def visit(self, node, *args):
+    def visit(self, node: Any, *args: Any) -> Any:
+        """
+        Add a time parameter to the atom represented by the given term.
+        """
         return self.fallback(node, *args)
 
     @visit.register
-    def _(self, term: TermUnaryOperation, *args):
+    def _(self, term: TermUnaryOperation, *args: Any) -> Term:
         """
-        Tracks classical negation.
+        Track classical negation.
         """
         if term.operator_type != UnaryOperator.Minus:
             raise RuntimeError(f"invalid atom: {str_location(term.location)}")
@@ -136,9 +158,9 @@ class TermTransformer(Transformer):
             self._positive = not self._positive
 
     @visit.register
-    def _(self, term: TermFunction, *args):
+    def _(self, term: TermFunction, *args: Any) -> Term:
         """
-        Adds the time parameter to all argument tuples of the function.
+        Add the time parameter to all argument tuples of the function.
 
         See `_get_param` for more information.
         """
@@ -150,15 +172,15 @@ class TermTransformer(Transformer):
         return term.update(self.lib, name=name, pool=pool)
 
     @visit.register
-    def _(self, term: TermSymbolic, *args):
+    def _(self, term: TermSymbolic, *args: Any) -> Term:
         """
-        Converts symbolic atoms into functions before adding the time parameter.
+        Convert symbolic atoms into functions before adding the time parameter.
         """
         lib, sym, loc = self.lib, term.symbol, term.location
         if sym.type != SymbolType.Function:
             raise RuntimeError(f"invalid atom: {str_location(loc)}")
         pool = [ArgumentTuple(lib, [TermSymbolic(lib, loc, arg) for arg in sym.arguments])]
-        ret = TermFunction(lib, loc, sym.name, pool)
+        ret: Term = TermFunction(lib, loc, sym.name, pool)
         if sym.is_negative:
             ret = TermUnaryOperation(lib, loc, UnaryOperator.Minus, ret)
         return self(ret, *args)
