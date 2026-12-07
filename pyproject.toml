@@ -83,3 +83,12 @@ ignore = ["E741", "D200", "D203", "D212", "D413", "ANN401"]
 "noxfile.py" = ["ANN"]
 "tests/*" = ["D", "ANN"]
 "src/telingo/theory/*" = ["D", "ANN", "ARG"]
+
+# TODO: remove once clingo 6 is released on PyPI
+[[tool.uv.index]]
+name = "testpypi"
+url = "https://test.pypi.org/simple/"
+explicit = true
+
+[tool.uv.sources]
+clingo = { index = "testpypi" }
