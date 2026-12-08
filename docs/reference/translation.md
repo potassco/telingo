@@ -1,5 +1,12 @@
 # Head Translation
 
+!!! warning "Use with care"
+
+    Temporal formulas in rule heads are experimental. The translation is a
+    proof of concept that can produce large programs, and it has seen little
+    use in practice. This page documents the current state as a starting
+    point for further development.
+
 This page describes how *telingo* handles `&tel` atoms in rule heads. It is
 background information: nothing here is needed to write temporal programs.
 

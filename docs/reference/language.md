@@ -51,6 +51,12 @@ Temporal formulas are written between the braces of theory atoms of form
 Formulas marked with :material-check: in the column *Head* can also be used in
 `&tel` atoms in rule heads.
 
+!!! warning
+
+    Temporal formulas in rule heads are experimental and should be used with
+    care. See [Head Translation](translation.md) for how they are translated
+    and the current limitations.
+
 The atoms `&initial` and `&final`, which hold in the first and the last state,
 can be used anywhere in rule heads and bodies.
 
