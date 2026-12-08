@@ -1,240 +1,105 @@
-# The Translation
+# Head Translation
 
-The translations below rewrite formulas with future operators in the head into
-programs where all future operators occur negatively. These programs can then
-be translated to telingo programs using the usual means. Below, I factor out
-the rules but a Tseitin translation would also be possible.
+This page describes how *telingo* handles `&tel` atoms in rule heads. It is
+background information: nothing here is needed to write temporal programs.
 
-## next
+A temporal formula in a rule head can derive atoms at the current and at
+future states. Since *clingo* cannot ground or solve such formulas directly,
+*telingo* translates them in two phases:
 
-The program
+1. **Before grounding**, the rule is rewritten so that grounding instantiates
+   all atoms the formula can derive.
+2. **After grounding**, each ground formula is translated step by step into
+   ordinary rules.
 
-```
+As a running example, consider the program
+
+```clingo
+#program always.
+d.
+
 #program initial.
-
-&tel { n > a }.
+&tel { > (a & >* b) & c } :- d.
 ```
 
-is classically equivalent to
+It derives `c` in the first state, `a` in the second state, and `b` in the
+second and all later states.
 
+## Before Grounding: Domains
+
+To derive an atom with a rule, the atom has to be part of the ground program.
+Atoms occurring only in temporal formulas would not be instantiated, so
+*telingo* first determines for every positive atom in the formula the steps,
+relative to the step of the rule, at which it can be derived. In the example:
+
+| Atom | Steps         |
+| ---- | ------------- |
+| `c`  | 0             |
+| `a`  | 1             |
+| `b`  | 1 and later   |
+
+Next operators shift the steps of their argument, and the formulas `>?`,
+`>*`, and `>>` extend them to all later steps. Negated subformulas are skipped
+because they never derive atoms.
+
+The rule is then rewritten into the following rules, where `__t` is the
+current step and `__S` the step of the original rule:
+
+```clingo
+__aux_0(__t) :- d(__t).
+&__tel_head(__t) { > (a & >* b) & c } :- __aux_0(__t).
+
+#external __false(__t).
+c(__t) : __t-__S <= 0;
+a(__t) : 1 <= __t-__S, __t-__S <= 1;
+b(__t) : 1 <= __t-__S
+    :- __aux_0(__S), __false(__t).
 ```
-#program always.
-% &tel { (a                     | n - __t + s != 0) &
-         (~ ~ (n - __t + s) > a | n - __t + s <= 0) &
-         (~ ~ (__t - s - n) < a | n - __t + s >= 0) }.
-% where s is the step at which the constraint was grounded (zero here for
-% the initial situation) and n is some integer (or term) and __t is the step
-% counter (the counters and step numbers could also be provided by a
-% predicates)
-% which is strongly equivalent to
 
-a :- n - __t + s == 0.
-  :- not &tel { (n - __t + s) > a }, n - __t + s > 0.
-  :- not &tel { (__t - s - n) < a }, n - __t + s < 0.
-```
+The auxiliary predicate `__aux_0` captures the body of the rule, including its
+variables. The last rule makes the grounder instantiate `a`, `b`, and `c` for
+the relevant steps. Since `__false` never becomes true, the rule itself never
+derives anything.
 
-preveserving the derivation for `a`.
+## After Grounding: Unrolling
 
-The weak next operator can be translated the same way by just replacing `>` by
-`>:`.
+Each ground `&__tel_head` atom is translated at the step it was grounded for
+and again at every later step. At each step, the formula is rewritten so that
+only atoms of the current step remain in positive positions, and the result is
+turned into rules:
 
-The translation could be simplified by providing an `a @ n` operator combining
-what is expressed with `n < a` and `n > a` above.
+1. **Shift**: subformulas referring to the current step are kept. All other
+   subformulas, such as a next formula that has not been reached yet or an atom
+   of an earlier step, become conditions that are checked like formulas in rule
+   bodies. Recursive formulas like `>* b` are unrolled once into `b & >: >* b`.
+2. **Unfold**: the shifted formula is converted into a conjunction of clauses.
+3. **Add rules**: each clause becomes a rule whose body contains the head atom.
+   The atoms of the clause form the head of the rule; the remaining parts of
+   the clause appear negated in the body.
 
-Note that this translation could be simplified in certain situations but it is
-needed in full generality if combined with the translations for the operators
-below.
+For the example, with `h` standing for the head atom, this yields:
 
-## eventually
+| Step | Rules                                                                            |
+| ---- | -------------------------------------------------------------------------------- |
+| 0    | `c :- h.` and `:- h, not &tel { > (a & >* b) }.`                                  |
+| 1    | `a :- h.`, `b :- h.`, `:- h, not &tel { >: >* b }.`, and `:- h, not &tel { < c }.` |
+| 2    | `b :- h.`, `:- h, not &tel { >: >* b }.`, and conditions on earlier steps       |
 
-The program
+Disjunctions are where the shifting matters. The program
 
-```
+```clingo
 #program initial.
-&tel { >? (a & b) }.
+&tel { a | > b }.
 ```
 
-is equivalent to
+becomes `a :- h, not &tel { > b }.` at step 0 and `b :- h, not &tel { < a }.`
+at step 1. Each atom can be derived only if the other alternative does not
+hold, giving the two answer sets with `a` in the first state or `b` in the
+second state.
 
-```
-#program dynamic.
-c :- 'c.
-c :- 'a, 'b.
+## Limitations
 
-#program always.
-% &tel { ~ ~ c | a | ~ ~ > >? (a & b) }.
-% which is strongly equivalent to
-
-b :- not c, not &tel { > >? (a & b) }.
-```
-
-## until
-
-The program
-
-```
-#program initial.
-&tel { a >? b }.
-```
-
-is unpacked for three steps to see where this is going:
-
-```
-&tel { b0 | (a0 & (b1 | (a1 & (b2 | (a2 & > (a >? b)))))) }.
-
-&tel { b0 | a0 }.
-&tel { b0 | b1 | a1 }.
-&tel { b0 | b1 | b2 | a2 }.
-&tel { b0 | b1 | b2 | > (a >? b) }.
-```
-
-The following program is equivalent to the above:
-
-```
-#program dynamic.
-c :- 'c.
-c :- 'b.
-
-#program always.
-% &tel { ~ ~ c | b | (a & ~ ~ > (a >? b) ) }.
-% which is strongly equivalent to
-
-b | a :- not c.
-b     :- not c, not &tel { > (a >? b) }.
-```
-
-## always
-
-The program
-
-```
-#program initial.
-&tel { >* (a | b) }.
-```
-
-is (strongly) equivalent to
-
-```
-#program always.
-% &tel { a | b }.
-% which is strongly equivalent to
-
-a | b.
-```
-
-The simplest operator of all. Shifting is only necessary for disjunctions. Even
-strong equivalence is preserved here.
-
-## release
-
-The program
-
-```
-#program initial.
-&tel { a >* b }.
-```
-
-is unpacked for three steps to see where this is going:
-
-```
-&tel { b0 & (a0 | (b1 & (a1 | (b2 & (a2 | > (a >* b)))))) }.
-
-&tel { b0 }.
-&tel { a0 | b1 }.
-&tel { a0 | a1 | b2 }.
-&tel { a0 | a1 | a2 | > (a >* b) }.
-```
-
-The following program again starts at step zero:
-
-```
-#program dynamic.
-c :- 'c.
-c :- 'a.
-
-#program always.
-% &tel { ~ ~ c | (b & (a | ~ ~ > (a >* b))) }.
-% which is strongly equivalent to
-
-b :- not c.
-a :- not c, not &tel { > (a >* b) }.
-```
-
-# Second Try
-
-To get something running in reasonable time. I am going a simpler road than
-translating the formula on the nonground level.
-
-## Generating a domain that can be used for grounding.
-
-Given a `&tel` atom in a rule head, collect all positive atom occurrences in it
-and associate it with a range of time steps for which it can occur positively
-in a rule head.
-
-For example, for
-
-```
-> (a & >* b) & c :- B.
-```
-
-we obtain the ranges
-
-```
-a: [1,2)
-b: [1,*)
-c: [0,1)
-```
-
-We can then generate a program to instantiate the necessary domains for
-grounding without providing a translation for the `&tel` atom yet. Given the
-auxiliary program
-
-```
-#program initial.
-s(0).
-#program dynamic.
-s(S) :- s(S-1).
-#program always.
-#external go. % ground only atom that never becomes true
-```
-
-we write
-
-```
-#program always.
-H(T) :- 'H(T).
-
-{ a } :- go, H(T), s(S), S+1 <= T, T < S+2.
-{ b } :- go, H(T), s(S), S+1 <= T.
-{ c } :- go, H(T), s(S), S   <= T, T < S+1.
-```
-
-where we obtain `H` by rewriting the original rule into
-
-```
-H(T) :- B, s(T).
-> (a & >* b) & c :- H(T).
-```
-
-Note that it does not matter in which part the original rule occurs. Using the
-auxiliary predicate `s/1` and the ranges we only instantiate the necessary
-parts of the auxiliary programs. Further, note that this predicate is just here
-to stay in the input language of telingo. Using internal means it can be
-avoided.
-
-The `&tel` atom can then be translated on the propositional level after
-grounding by translating instantiations appearing in the grounding.
-
-## Translation
-
-The temporal formula is then unrolled at each step after grounding. At the top
-level, one level of next operators is removed and recursive operators are
-unrolled for one step. This results in a set of clauses which can then be
-shifted and added to the program providing the necessary derivations of atoms
-at each step.
-
-## Possible Optimizations
-
-It should be (relatively) easy to detect common structure in the clauses for
-which abbreviations can be introduced to keep the generated propositional
-formulas (more) compact.
+The translation is a proof of concept. It does not factor common
+subformulas, keeps translating a formula at every step even if it can no
+longer derive atoms, and unrolls subformulas that do not contain positive
+atoms. Formulas in heads should therefore be kept small.
